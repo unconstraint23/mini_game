@@ -2,6 +2,8 @@ import { Capacitor } from "@capacitor/core";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import type { TtsEngineMode } from "../types/game";
 import { api } from "./api";
+import { BUNDLED_CUE_MAP } from "./bundledCues";
+import { soundFx } from "./soundFx";
 
 export interface SpeakOptions {
   rate: number;
@@ -12,10 +14,13 @@ export interface SpeakOptions {
 }
 
 class SpeechManager {
-  private audioCache = new Map<string, string>(); // key -> blob URL
+  private audioCache = new Map<string, string>(); // key -> blob URL (native desktop TTS)
+  private bundledBufferCache = new Map<string, AudioBuffer>(); // url -> decoded WebAudio buffer
+  private activeSource: AudioBufferSourceNode | null = null;
   private currentAudio: HTMLAudioElement | null = null;
   private voices: SpeechSynthesisVoice[] = [];
   private listeners = new Set<() => void>();
+  private audioCtx: AudioContext | null = null;
 
   constructor() {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -24,6 +29,22 @@ class SpeechManager {
         this.refreshVoices();
       });
     }
+  }
+
+  private getAudioContext(): AudioContext | null {
+    if (typeof window === "undefined") return null;
+    if (!this.audioCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (Ctx) {
+        this.audioCtx = new Ctx();
+      }
+    }
+    if (this.audioCtx && this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume().catch(() => {});
+    }
+    return this.audioCtx;
   }
 
   public refreshVoices(): SpeechSynthesisVoice[] {
@@ -57,6 +78,10 @@ class SpeechManager {
     return this.getVoices().some((v) => v.lang.toLowerCase().startsWith("zh"));
   }
 
+  public isBundledCue(text: string): boolean {
+    return Boolean(BUNDLED_CUE_MAP[text.trim()]);
+  }
+
   public pickBestWebVoice(preferredName?: string): SpeechSynthesisVoice | null {
     const all = this.getVoices();
     if (all.length === 0) return null;
@@ -64,10 +89,20 @@ class SpeechManager {
       const exact = all.find((v) => v.name === preferredName);
       if (exact) return exact;
     }
-    const preferredOrder = ["Tingting", "Ting-Ting", "Xiaoxiao", "Huihui", "Yaoyao", "Sinji", "Meijia"];
+    const preferredOrder = [
+      "Tingting",
+      "Ting-Ting",
+      "Xiaoxiao",
+      "Huihui",
+      "Yaoyao",
+      "Sinji",
+      "Meijia",
+    ];
     for (const key of preferredOrder) {
       const hit = all.find(
-        (v) => v.lang.toLowerCase().startsWith("zh") && v.name.toLowerCase().includes(key.toLowerCase())
+        (v) =>
+          v.lang.toLowerCase().startsWith("zh") &&
+          v.name.toLowerCase().includes(key.toLowerCase())
       );
       if (hit) return hit;
     }
@@ -75,6 +110,15 @@ class SpeechManager {
   }
 
   public stop(): void {
+    if (this.activeSource) {
+      try {
+        this.activeSource.stop();
+        this.activeSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activeSource = null;
+    }
     if (Capacitor.isNativePlatform()) {
       void TextToSpeech.stop().catch(() => {});
     }
@@ -100,20 +144,105 @@ class SpeechManager {
     return `${text.trim()}|${rate.toFixed(2)}`;
   }
 
+  private async loadBundledBuffer(url: string): Promise<AudioBuffer | null> {
+    const existing = this.bundledBufferCache.get(url);
+    if (existing) return existing;
+    const ctx = this.getAudioContext();
+    if (!ctx) return null;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const arr = await res.arrayBuffer();
+      if (arr.byteLength < 512) return null;
+      const decoded = await ctx.decodeAudioData(arr.slice(0));
+      this.bundledBufferCache.set(url, decoded);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  private async speakViaBundledClip(
+    url: string,
+    rate: number,
+    volume: number
+  ): Promise<boolean> {
+    const ctx = this.getAudioContext();
+    const buf = await this.loadBundledBuffer(url);
+    if (ctx && buf) {
+      return new Promise<boolean>((resolve) => {
+        try {
+          const source = ctx.createBufferSource();
+          const gain = ctx.createGain();
+          source.buffer = buf;
+          // Recorded at ~195wpm (~1.05x); adjust playbackRate smoothly
+          source.playbackRate.value = Math.max(0.72, Math.min(1.65, rate / 1.05));
+          gain.gain.value = Math.max(0.1, Math.min(1.2, volume));
+          source.connect(gain);
+          gain.connect(ctx.destination);
+          this.activeSource = source;
+          source.onended = () => {
+            if (this.activeSource === source) this.activeSource = null;
+            resolve(true);
+          };
+          source.start(0);
+        } catch {
+          resolve(false);
+        }
+      });
+    }
+
+    // HTMLAudio fallback if AudioContext is restricted
+    return new Promise<boolean>((resolve) => {
+      try {
+        const audio = new Audio(url);
+        audio.volume = Math.max(0.1, Math.min(1.0, volume));
+        audio.playbackRate = Math.max(0.75, Math.min(1.65, rate / 1.05));
+        this.currentAudio = audio;
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (this.currentAudio === audio) this.currentAudio = null;
+          resolve(ok);
+        };
+        audio.onended = () => finish(true);
+        audio.onerror = () => finish(false);
+        audio.play().catch(() => finish(false));
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
   public async prewarm(texts: string[], options: SpeakOptions): Promise<void> {
-    if (Capacitor.isNativePlatform() || api.isLocalOfflineMode()) {
+    const unique = Array.from(new Set(texts.map((t) => t.trim()).filter(Boolean)));
+    const unbundled: string[] = [];
+
+    await Promise.all(
+      unique.map(async (t) => {
+        const bundledUrl = BUNDLED_CUE_MAP[t];
+        if (bundledUrl && !options.voiceName) {
+          await this.loadBundledBuffer(bundledUrl);
+        } else {
+          unbundled.push(t);
+        }
+      })
+    );
+
+    if (unbundled.length === 0 || Capacitor.isNativePlatform() || api.isLocalOfflineMode()) {
       return;
     }
+
     const useNative =
       options.engine === "native" ||
       (options.engine === "auto" && !this.hasChineseWebVoice() && options.nativeAvailable);
     if (!useNative) return;
 
-    const unique = Array.from(new Set(texts.map((t) => t.trim()).filter(Boolean)));
     try {
-      await api.prewarmNativeTts(unique, options.rate);
+      await api.prewarmNativeTts(unbundled, options.rate);
       await Promise.all(
-        unique.map(async (text) => {
+        unbundled.map(async (text) => {
           const key = this.cacheKey(text, options.rate);
           if (this.audioCache.has(key)) return;
           try {
@@ -126,7 +255,7 @@ class SpeechManager {
         })
       );
     } catch {
-      // backend prewarm optional
+      // optional prewarm
     }
   }
 
@@ -136,26 +265,46 @@ class SpeechManager {
 
     this.stop();
 
-    // On native iOS / Android, prioritize Capacitor native offline TTS (AVSpeechSynthesizer / Android TTS)
+    // 1. Zero-latency built-in offline Chinese voice pack (<5ms response, works on ROMs without TTS)
+    const bundledUrl = BUNDLED_CUE_MAP[clean];
+    if (bundledUrl && options.engine !== "webspeech" && !options.voiceName) {
+      const clipOk = await this.speakViaBundledClip(bundledUrl, options.rate, options.volume);
+      if (clipOk) return;
+    }
+
+    // 2. Capacitor Native TTS on iOS / Android for custom words
     if (Capacitor.isNativePlatform() && options.engine !== "webspeech") {
       const mobileOk = await this.speakViaCapacitorNative(clean, options.rate, options.volume);
       if (mobileOk) return;
     }
 
-    const preferPythonWav =
+    // 3. Electron Desktop OS Native TTS (`say` / Win11 SAPI) when selected or WebSpeech lacks Chinese
+    const preferDesktopNative =
       !api.isLocalOfflineMode() &&
       (options.engine === "native" ||
         (options.engine === "auto" && !this.hasChineseWebVoice() && Boolean(options.nativeAvailable)));
 
-    if (preferPythonWav) {
+    if (preferDesktopNative) {
       const ok = await this.speakViaNativeBackend(clean, options.rate, options.volume);
       if (ok) return;
     }
 
+    // 4. Standard WebSpeech API
     const webOk = await this.speakViaWebSpeech(clean, options);
-    if (!webOk && options.nativeAvailable && !api.isLocalOfflineMode()) {
-      await this.speakViaNativeBackend(clean, options.rate, options.volume);
+    if (webOk) return;
+
+    // 5. Secondary fallback to bundled clip (even if webspeech was requested) or desktop native
+    if (bundledUrl) {
+      const clipOk = await this.speakViaBundledClip(bundledUrl, options.rate, options.volume);
+      if (clipOk) return;
     }
+    if (options.nativeAvailable && !api.isLocalOfflineMode()) {
+      const nativeOk = await this.speakViaNativeBackend(clean, options.rate, options.volume);
+      if (nativeOk) return;
+    }
+
+    // 6. Ultimate acoustic pulse fallback so devices without ANY TTS never go completely silent
+    soundFx.playCuePing("item_a", 0, 0.55);
   }
 
   private async speakViaCapacitorNative(
@@ -213,7 +362,11 @@ class SpeechManager {
     });
   }
 
-  private async speakViaNativeBackend(text: string, rate: number, volume: number): Promise<boolean> {
+  private async speakViaNativeBackend(
+    text: string,
+    rate: number,
+    volume: number
+  ): Promise<boolean> {
     try {
       const key = this.cacheKey(text, rate);
       let url = this.audioCache.get(key);

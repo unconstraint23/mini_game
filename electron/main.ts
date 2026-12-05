@@ -1,163 +1,284 @@
 import { app, BrowserWindow, ipcMain, shell } from "electron";
-import { ChildProcess, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
-import net from "node:net";
+import https from "node:https";
+import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 let mainWindow: BrowserWindow | null = null;
-let backendProcess: ChildProcess | null = null;
-let backendApiUrl = process.env.NEUROPULSE_API_URL || "";
-let backendReady = false;
-
-// Always bypass system/VPN proxies for local Python sidecar communication
-app.commandLine.appendSwitch("proxy-bypass-list", "127.0.0.1;localhost;<local>");
-
 const isDev = !app.isPackaged;
 const devRendererUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173";
 
-function findFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (address && typeof address === "object") {
-        const port = address.port;
-        server.close(() => resolve(port));
-      } else {
-        server.close(() => reject(new Error("Failed to allocate local port")));
-      }
-    });
-  });
+const GITHUB_RELEASE_API = "https://api.github.com/repos/unconstraint23/mini_game/releases/latest";
+const GITHUB_RELEASE_PAGE = "https://github.com/unconstraint23/mini_game/releases/latest";
+
+// ============================================================================
+// 1. Atomic Local JSON Persistence (replaces 200MB Python SQLite sidecar)
+// ============================================================================
+
+function getDataDir(): string {
+  const dir = path.join(app.getPath("userData"), "data");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
-function checkHealth(url: string): Promise<boolean> {
+function getStoreFilePath(): string {
+  return path.join(getDataDir(), "neuropulse-store.json");
+}
+
+function readAtomicStore(): Record<string, unknown> | null {
+  const filePath = getStoreFilePath();
+  const backupPath = `${filePath}.bak`;
+
+  for (const candidate of [filePath, backupPath]) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const raw = fs.readFileSync(candidate, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return parsed as Record<string, unknown>;
+        }
+      }
+    } catch (err) {
+      console.warn(`[NeuroPulse] Failed reading store candidate ${candidate}:`, err);
+    }
+  }
+  return null;
+}
+
+function writeAtomicStore(data: Record<string, unknown>): boolean {
+  const filePath = getStoreFilePath();
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  const backupPath = `${filePath}.bak`;
+
+  try {
+    const serialized = JSON.stringify(data, null, 2);
+    fs.writeFileSync(tmpPath, serialized, "utf-8");
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.copyFileSync(filePath, backupPath);
+      } catch {
+        // non-fatal backup copy failure
+      }
+    }
+    fs.renameSync(tmpPath, filePath);
+    return true;
+  } catch (err) {
+    console.error("[NeuroPulse] Atomic store write failed:", err);
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+}
+
+// ============================================================================
+// 2. Zero-Dependency OS Native Offline TTS (macOS `say` / Win11 SAPI)
+// ============================================================================
+
+const ttsCache = new Map<string, Buffer>();
+const MAX_TTS_CACHE = 128;
+let detectedMacVoice: string | null | undefined = undefined;
+
+function isNativeTtsSupported(): boolean {
+  return process.platform === "darwin" || process.platform === "win32";
+}
+
+async function resolveMacChineseVoice(): Promise<string | null> {
+  if (detectedMacVoice !== undefined) return detectedMacVoice;
+  try {
+    const { stdout } = await execFileAsync("say", ["-v", "?"], { timeout: 3000 });
+    const lines = stdout.split(/\r?\n/);
+    const preferred = ["Tingting", "Ting-Ting", "Sinji", "Meijia"];
+    for (const name of preferred) {
+      if (lines.some((line) => line.startsWith(`${name} `))) {
+        detectedMacVoice = name;
+        return name;
+      }
+    }
+    const zhLine = lines.find((line) => line.includes("zh_CN") || line.includes("zh-CN"));
+    detectedMacVoice = zhLine ? zhLine.split(/\s+/)[0] : null;
+    return detectedMacVoice;
+  } catch {
+    detectedMacVoice = null;
+    return null;
+  }
+}
+
+async function synthesizeNativeWav(text: string, rate = 1.0): Promise<Buffer> {
+  const clean = String(text || "").trim();
+  if (!clean) throw new Error("Empty TTS text");
+
+  const key = crypto
+    .createHash("sha256")
+    .update(`${clean}|${rate.toFixed(2)}`)
+    .digest("hex")
+    .slice(0, 24);
+
+  const hit = ttsCache.get(key);
+  if (hit) return hit;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "np_tts_"));
+  try {
+    let wavBuf: Buffer;
+    if (process.platform === "darwin") {
+      const aiffPath = path.join(tmpDir, "speech.aiff");
+      const wavPath = path.join(tmpDir, "speech.wav");
+      const wpm = Math.max(130, Math.min(310, Math.round(185 * rate)));
+      const voice = await resolveMacChineseVoice();
+      const args = ["-r", String(wpm), "-o", aiffPath];
+      if (voice) args.push("-v", voice);
+      args.push(clean);
+
+      await execFileAsync("say", args, { timeout: 8000 });
+      await execFileAsync(
+        "afconvert",
+        ["-f", "WAVE", "-d", "LEI16@22050", "-c", "1", aiffPath, wavPath],
+        { timeout: 8000 }
+      );
+      wavBuf = fs.readFileSync(wavPath);
+    } else if (process.platform === "win32") {
+      const wavPath = path.join(tmpDir, "speech.wav");
+      const sapiRate = Math.max(-5, Math.min(6, Math.round((rate - 1.0) * 6)));
+      const escapedText = clean.replace(/'/g, "''");
+      const escapedPath = wavPath.replace(/'/g, "''");
+      const psScript = [
+        "Add-Type -AssemblyName System.Speech;",
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;",
+        `$s.Rate = ${sapiRate};`,
+        "$zh = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'zh*' } | Select-Object -First 1;",
+        "if ($zh) { $s.SelectVoice($zh.VoiceInfo.Name) };",
+        `$s.SetOutputToWaveFile('${escapedPath}');`,
+        `$s.Speak('${escapedText}');`,
+        "$s.Dispose();",
+      ].join(" ");
+
+      await execFileAsync(
+        "powershell",
+        ["-NoProfile", "-NonInteractive", "-Command", psScript],
+        { timeout: 10000, windowsHide: true }
+      );
+      wavBuf = fs.readFileSync(wavPath);
+    } else {
+      throw new Error(`Unsupported platform for native TTS: ${process.platform}`);
+    }
+
+    if (ttsCache.size >= MAX_TTS_CACHE) {
+      const oldest = ttsCache.keys().next().value;
+      if (oldest) ttsCache.delete(oldest);
+    }
+    ttsCache.set(key, wavBuf);
+    return wavBuf;
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup errors
+    }
+  }
+}
+
+// ============================================================================
+// 3. Silent GitHub Releases Update Checker (Offline-safe)
+// ============================================================================
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function checkGithubReleaseUpdate(): Promise<{
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  downloadUrl?: string;
+}> {
+  const currentVersion = app.getVersion();
   return new Promise((resolve) => {
-    const req = http.get(`${url}/health`, { timeout: 1500 }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
-    });
-    req.on("error", () => resolve(false));
+    const fallback = {
+      hasUpdate: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      releaseUrl: GITHUB_RELEASE_PAGE,
+    };
+
+    const req = https.get(
+      GITHUB_RELEASE_API,
+      {
+        timeout: 4000,
+        headers: {
+          "User-Agent": `NeuroPulse/${currentVersion}`,
+          Accept: "application/vnd.github+json",
+        },
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          resolve(fallback);
+          return;
+        }
+        let body = "";
+        res.setEncoding("utf-8");
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
+        res.on("end", () => {
+          try {
+            const json = JSON.parse(body) as {
+              tag_name?: string;
+              html_url?: string;
+              assets?: Array<{ name?: string; browser_download_url?: string }>;
+            };
+            const latestTag = (json.tag_name || "").replace(/^v/i, "");
+            if (!latestTag) {
+              resolve(fallback);
+              return;
+            }
+            const hasUpdate = compareSemver(latestTag, currentVersion) > 0;
+            const preferredAsset =
+              process.platform === "darwin"
+                ? "NeuroPulse-macOS-arm64.dmg"
+                : process.platform === "win32"
+                  ? "NeuroPulse-Win11-Setup.exe"
+                  : "";
+            const matchedAsset = json.assets?.find((a) => a.name === preferredAsset);
+            resolve({
+              hasUpdate,
+              currentVersion,
+              latestVersion: latestTag,
+              releaseUrl: json.html_url || GITHUB_RELEASE_PAGE,
+              downloadUrl: matchedAsset?.browser_download_url,
+            });
+          } catch {
+            resolve(fallback);
+          }
+        });
+      }
+    );
+
+    req.on("error", () => resolve(fallback));
     req.on("timeout", () => {
       req.destroy();
-      resolve(false);
+      resolve(fallback);
     });
   });
 }
 
-async function waitForBackend(url: string, timeoutMs = 15000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await checkHealth(url)) {
-      return true;
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  return false;
-}
-
-function getDatabasePath(): string {
-  const dataDir = path.join(app.getPath("userData"), "data");
-  fs.mkdirSync(dataDir, { recursive: true });
-  return path.join(dataDir, "neuropulse.db");
-}
-
-function resolveBackendCommand(): { command: string; args: string[]; cwd: string } {
-  const isWin = process.platform === "win32";
-  if (app.isPackaged) {
-    const binName = isWin ? "neuropulse-backend.exe" : "neuropulse-backend";
-    const binPath = path.join(process.resourcesPath, "backend", binName);
-    return {
-      command: binPath,
-      args: [],
-      cwd: path.dirname(binPath),
-    };
-  }
-
-  const projectRoot = path.resolve(__dirname, "..");
-  const backendDir = path.join(projectRoot, "backend");
-  const venvPython = isWin
-    ? path.join(backendDir, ".venv", "Scripts", "python.exe")
-    : path.join(backendDir, ".venv", "bin", "python");
-
-  const pythonBin = fs.existsSync(venvPython)
-    ? venvPython
-    : isWin
-      ? "python"
-      : "python3";
-
-  return {
-    command: pythonBin,
-    args: [path.join(backendDir, "main.py")],
-    cwd: backendDir,
-  };
-}
-
-async function ensureBackendRunning(): Promise<string> {
-  if (backendApiUrl && (await checkHealth(backendApiUrl))) {
-    backendReady = true;
-    return backendApiUrl;
-  }
-
-  const port = await findFreePort();
-  backendApiUrl = `http://127.0.0.1:${port}`;
-  const dbPath = getDatabasePath();
-  const { command, args, cwd } = resolveBackendCommand();
-
-  const fullArgs = [
-    ...args,
-    "--host",
-    "127.0.0.1",
-    "--port",
-    String(port),
-    "--db-path",
-    dbPath,
-  ];
-
-  backendProcess = spawn(command, fullArgs, {
-    cwd,
-    windowsHide: true,
-    stdio: isDev ? "inherit" : "ignore",
-    env: {
-      ...process.env,
-      PYTHONUNBUFFERED: "1",
-    },
-  });
-
-  backendProcess.on("error", (err) => {
-    console.error("[NeuroPulse] Failed to spawn backend process:", err);
-  });
-
-  backendProcess.on("exit", (code) => {
-    backendProcess = null;
-    if (code !== 0 && code !== null) {
-      console.error(`[NeuroPulse] Backend exited unexpectedly with code ${code}`);
-    }
-  });
-
-  backendReady = await waitForBackend(backendApiUrl, 15000);
-  return backendApiUrl;
-}
-
-function stopBackend(): void {
-  if (!backendProcess || backendProcess.killed) {
-    return;
-  }
-  const pid = backendProcess.pid;
-  if (process.platform === "win32" && pid) {
-    spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
-  } else {
-    backendProcess.kill("SIGTERM");
-    setTimeout(() => {
-      if (backendProcess && !backendProcess.killed) {
-        backendProcess.kill("SIGKILL");
-      }
-    }, 1500);
-  }
-  backendProcess = null;
-}
+// ============================================================================
+// 4. Window & App Lifecycle (Instant Cold Start < 150ms)
+// ============================================================================
 
 function createMainWindow(): void {
   const isMac = process.platform === "darwin";
@@ -179,8 +300,8 @@ function createMainWindow(): void {
       nodeIntegration: false,
       sandbox: false,
       additionalArguments: [
-        `--neuropulse-api=${backendApiUrl}`,
         `--neuropulse-version=${app.getVersion()}`,
+        `--neuropulse-native-tts=${isNativeTtsSupported() ? "1" : "0"}`,
       ],
     },
   });
@@ -190,15 +311,17 @@ function createMainWindow(): void {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (url.startsWith("https://") || url.startsWith("http://")) {
+      void shell.openExternal(url);
+    }
     return { action: "deny" };
   });
 
   if (isDev && process.env.NEUROPULSE_USE_DIST !== "1") {
-    mainWindow.loadURL(devRendererUrl);
+    void mainWindow.loadURL(devRendererUrl);
   } else {
     const indexHtml = path.join(__dirname, "..", "frontend", "dist", "index.html");
-    mainWindow.loadFile(indexHtml);
+    void mainWindow.loadFile(indexHtml);
   }
 
   mainWindow.on("closed", () => {
@@ -217,19 +340,28 @@ if (!gotSingleLock) {
     }
   });
 
-  app.whenReady().then(async () => {
-    ipcMain.handle("backend:status", async () => {
-      const ok = backendApiUrl ? await checkHealth(backendApiUrl) : false;
-      backendReady = ok;
-      return { apiBaseUrl: backendApiUrl, ready: ok };
+  app.whenReady().then(() => {
+    ipcMain.handle("store:read", () => readAtomicStore());
+    ipcMain.handle("store:write", (_event, data: Record<string, unknown>) =>
+      writeAtomicStore(data)
+    );
+    ipcMain.handle(
+      "tts:synthesize",
+      async (_event, payload: { text: string; rate?: number }) => {
+        const buf = await synthesizeNativeWav(payload.text, payload.rate ?? 1.0);
+        return new Uint8Array(buf);
+      }
+    );
+    ipcMain.handle("app:check-update", () => checkGithubReleaseUpdate());
+    ipcMain.handle("app:open-external", async (_event, url: string) => {
+      if (typeof url === "string" && (url.startsWith("https://") || url.startsWith("http://"))) {
+        await shell.openExternal(url);
+      }
     });
-
     ipcMain.handle("app:open-data-folder", async () => {
-      const dataDir = path.dirname(getDatabasePath());
-      await shell.openPath(dataDir);
+      await shell.openPath(getDataDir());
     });
 
-    await ensureBackendRunning();
     createMainWindow();
 
     app.on("activate", () => {
@@ -241,12 +373,7 @@ if (!gotSingleLock) {
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {
-      stopBackend();
       app.quit();
     }
-  });
-
-  app.on("before-quit", () => {
-    stopBackend();
   });
 }

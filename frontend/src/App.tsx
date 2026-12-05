@@ -1,33 +1,44 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  DEFAULT_PROFILE,
   DEFAULT_SETTINGS,
+  type AppUpdateInfo,
   type AppView,
   type CueEvent,
   type HealthResponse,
   type ItemPreset,
   type Scene1Plan,
+  type SceneId,
   type SessionPayload,
   type StatsOverview,
   type TrainingSession,
+  type UserProfile,
   type UserSettings,
 } from "./types/game";
-import { api } from "./services/api";
-import { nativeBridge } from "./services/native";
-import { speechManager } from "./services/speech";
-import { soundFx } from "./services/soundFx";
-import { SidebarNav } from "./components/SidebarNav";
-import { MobileBottomNav, MobileTopBar } from "./components/MobileNav";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { IosInstallBanner } from "./components/IosInstallBanner";
-import { Scene1SetupView } from "./views/Scene1SetupView";
+import { MobileBottomNav, MobileTopBar } from "./components/MobileNav";
+import { SidebarNav } from "./components/SidebarNav";
+import {
+  evaluateSessionLevelChange,
+  rankTierFromLevels,
+} from "./services/adaptiveDifficulty";
+import { api } from "./services/api";
+import { toLocalDateStr } from "./services/localStore";
+import { nativeBridge } from "./services/native";
+import { soundFx } from "./services/soundFx";
+import { speechManager } from "./services/speech";
+import { DailyWorkoutView } from "./views/DailyWorkoutView";
+import { HistoryView } from "./views/HistoryView";
+import { OnboardingModal } from "./views/OnboardingModal";
 import { Scene1PlayView } from "./views/Scene1PlayView";
+import { Scene1SetupView } from "./views/Scene1SetupView";
 import { Scene2StroopView } from "./views/Scene2StroopView";
 import { Scene3MotView } from "./views/Scene3MotView";
 import { Scene4GoNoGoView } from "./views/Scene4GoNoGoView";
-import { SessionSummaryModal } from "./views/SessionSummaryModal";
-import { HistoryView } from "./views/HistoryView";
 import { ScenesHubView } from "./views/ScenesHubView";
+import { SessionSummaryModal } from "./views/SessionSummaryModal";
 
-/** Client-side fallback plan generator for Scene 1 */
 function buildFallbackPlan(s: UserSettings): Scene1Plan {
   const totalMs = s.duration_sec * 1000;
   const maxSaneSwaps = Math.max(0, Math.floor((s.duration_sec - 12) / 18));
@@ -103,17 +114,22 @@ function buildFallbackPlan(s: UserSettings): Scene1Plan {
 }
 
 export const App: React.FC = () => {
-  const [activeView, setActiveView] = useState<AppView>("scene1");
+  const [activeView, setActiveView] = useState<AppView>("workout");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
+  const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [showRetestModal, setShowRetestModal] = useState(false);
   const [presets, setPresets] = useState<ItemPreset[]>([]);
   const [stats, setStats] = useState<StatsOverview | null>(null);
   const [sessions, setSessions] = useState<TrainingSession[]>([]);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
 
   const [activePlan, setActivePlan] = useState<Scene1Plan | null>(null);
   const [subScenePlaying, setSubScenePlaying] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [summarySession, setSummarySession] = useState<TrainingSession | null>(null);
+  const [adaptiveMessage, setAdaptiveMessage] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
@@ -122,23 +138,30 @@ export const App: React.FC = () => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    }, 3200);
   }, []);
 
   const refreshData = useCallback(async () => {
     try {
-      const [h, s, p, st, list] = await Promise.all([
+      await api.init();
+      const [h, s, prof, p, st, list] = await Promise.all([
         api.getHealth(),
         api.getSettings(),
+        api.getProfile(),
         api.listPresets(),
         api.getStats(),
-        api.listSessions(60),
+        api.listSessions(80),
       ]);
       setHealth(h);
       setSettings(s);
+      setProfile(prof);
+      setProfileLoaded(true);
       setPresets(p);
       setStats(st);
       setSessions(list);
+      if (s.daily_reminder_enabled) {
+        void nativeBridge.configureDailyReminder(true, s.daily_reminder_time);
+      }
       return true;
     } catch {
       return false;
@@ -146,22 +169,10 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    let attempts = 0;
-
-    const bootstrap = async () => {
-      while (active && attempts < 15) {
-        attempts += 1;
-        const ok = await refreshData();
-        if (ok) return;
-        await new Promise((r) => setTimeout(r, 400));
-      }
-    };
-
-    void bootstrap();
-    return () => {
-      active = false;
-    };
+    void refreshData();
+    void api.checkUpdate().then((info) => {
+      if (info?.hasUpdate) setUpdateInfo(info);
+    });
   }, [refreshData]);
 
   const handleUpdateSettings = useCallback((patch: Partial<UserSettings>) => {
@@ -174,16 +185,33 @@ export const App: React.FC = () => {
         if (next.item_a.trim() && next.item_b.trim()) {
           void api.saveSettings(next).catch(() => {});
         }
-      }, 320);
+      }, 260);
       return next;
     });
   }, []);
+
+  const handleCompleteOnboarding = useCallback(
+    async (patch: Partial<UserProfile>, goWorkout: boolean) => {
+      const updated = await api.saveProfile(patch);
+      setProfile(updated);
+      setShowRetestModal(false);
+      const st = await api.getStats();
+      setStats(st);
+      if (goWorkout) {
+        setActiveView("workout");
+      } else {
+        setActiveView("scene1");
+      }
+      showToast(`初始神经档案已激活：${updated.rank_tier}`);
+    },
+    [showToast]
+  );
 
   const handleCreatePreset = useCallback(
     async (name: string, itemA: string, itemB: string) => {
       const created = await api.createPreset({ name, item_a: itemA, item_b: itemB });
       setPresets((prev) => [created, ...prev]);
-      showToast(`已保存预设「${created.name}」到 SQLite`);
+      showToast(`已保存预设「${created.name}」`);
     },
     [showToast]
   );
@@ -222,6 +250,7 @@ export const App: React.FC = () => {
 
       setIsStarting(true);
       setSummarySession(null);
+      setAdaptiveMessage(null);
       soundFx.unlock();
 
       try {
@@ -246,7 +275,7 @@ export const App: React.FC = () => {
           (_, i) => String(i + 1)
         );
         await speechManager.prewarm(
-          [itemA, itemB, "开始", "请换手", "继续", "训练完成，干得漂亮", ...countdownWords],
+          [itemA, itemB, "开始", "请换手", "训练完成，干得漂亮", ...countdownWords],
           {
             rate: cfg.speech_rate,
             volume: cfg.speech_volume,
@@ -265,36 +294,124 @@ export const App: React.FC = () => {
     [settings, health, showToast]
   );
 
-  const handleFinishAnySession = useCallback(async (payload: SessionPayload) => {
-    setActivePlan(null);
-    setSubScenePlaying(false);
-    try {
+  const persistSessionAndAdapt = useCallback(
+    async (payload: SessionPayload): Promise<{ saved: TrainingSession; note: string | null }> => {
       const saved = await api.saveSession(payload);
-      setSummarySession(saved);
-      const [st, list] = await Promise.all([api.getStats(), api.listSessions(60)]);
+      let note: string | null = null;
+
+      if (settings.adaptive_enabled) {
+        const sceneKey = (payload.scene_id as SceneId) || "scene_1_dual_object";
+        const currentLv = profile.adaptive_levels[sceneKey] ?? 2;
+        const evalRes = evaluateSessionLevelChange(sceneKey, currentLv, saved);
+        if (evalRes.delta !== 0) {
+          const nextLevels = {
+            ...profile.adaptive_levels,
+            [sceneKey]: evalRes.nextLevel,
+          };
+          const nextProfile = await api.saveProfile({
+            adaptive_levels: nextLevels,
+            rank_tier: rankTierFromLevels(nextLevels),
+          });
+          setProfile(nextProfile);
+          note = evalRes.message;
+        }
+      }
+
+      const [st, list] = await Promise.all([api.getStats(), api.listSessions(80)]);
       setStats(st);
       setSessions(list);
-    } catch (err) {
-      showToast(
-        `本地记录保存失败：${err instanceof Error ? err.message : "请检查本地后端服务"}`
-      );
-      setSummarySession({
-        ...payload,
-        id: Date.now(),
-        focus_score: payload.focus_score_override ?? (payload.completed ? 95 : 75),
-      });
-    }
+      return { saved, note };
+    },
+    [profile.adaptive_levels, settings.adaptive_enabled]
+  );
+
+  const handleFinishStandaloneSession = useCallback(
+    async (payload: SessionPayload) => {
+      setActivePlan(null);
+      setSubScenePlaying(false);
+      try {
+        const { saved, note } = await persistSessionAndAdapt(payload);
+        setAdaptiveMessage(note);
+        setSummarySession(saved);
+      } catch (err) {
+        showToast(
+          `本地记录保存失败：${err instanceof Error ? err.message : "请重试"}`
+        );
+        setSummarySession({
+          ...payload,
+          id: Date.now(),
+          session_uid: `fallback_${Date.now()}`,
+          focus_score: payload.focus_score_override ?? (payload.completed ? 95 : 75),
+        });
+      }
+    },
+    [persistSessionAndAdapt, showToast]
+  );
+
+  const handleRecordWorkoutStage = useCallback(
+    async (payload: SessionPayload): Promise<TrainingSession> => {
+      const { saved } = await persistSessionAndAdapt(payload);
+      return saved;
+    },
+    [persistSessionAndAdapt]
+  );
+
+  const handleMarkWorkoutDone = useCallback(async () => {
+    const updated = await api.markDailyWorkoutCompleted();
+    setProfile(updated);
+    showToast("今日 5 分钟特训打卡完成！");
   }, [showToast]);
 
   const handleDeleteSession = useCallback(
     async (sessionId: number) => {
       await api.deleteSession(sessionId);
-      const [st, list] = await Promise.all([api.getStats(), api.listSessions(60)]);
+      const [st, list] = await Promise.all([api.getStats(), api.listSessions(80)]);
       setStats(st);
       setSessions(list);
       showToast("已删除该条训练记录");
     },
     [showToast]
+  );
+
+  const handleExportBackup = useCallback(async () => {
+    const bundle = await api.exportBackup();
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `neuropulse-backup-${toLocalDateStr()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast("已导出完整训练档案 (.json)");
+  }, [showToast]);
+
+  const handleImportBackup = useCallback(
+    async (fileText: string) => {
+      try {
+        const res = await api.importBackup(fileText, "merge");
+        await refreshData();
+        showToast(`恢复成功：新增合并 ${res.importedSessions} 条记录（总计 ${res.totalSessions} 条）`);
+      } catch (err) {
+        showToast(`备份导入失败：${err instanceof Error ? err.message : "文件格式无效"}`);
+      }
+    },
+    [refreshData, showToast]
+  );
+
+  const handleUpdateReminder = useCallback(
+    (enabled: boolean, timeHHMM: string) => {
+      handleUpdateSettings({
+        daily_reminder_enabled: enabled,
+        daily_reminder_time: timeHHMM,
+      });
+      void nativeBridge.configureDailyReminder(enabled, timeHHMM);
+      showToast(enabled ? `已开启每日 ${timeHHMM} 训练提醒` : "已关闭每日提醒");
+    },
+    [handleUpdateSettings, showToast]
   );
 
   const handleReplayHistoryConfig = useCallback(
@@ -318,6 +435,8 @@ export const App: React.FC = () => {
   );
 
   const isPlayingAny = Boolean(activePlan) || subScenePlaying;
+  const showOnboarding =
+    profileLoaded && (!profile.onboarding_completed || showRetestModal);
 
   useEffect(() => {
     void nativeBridge.initMobileChrome();
@@ -347,6 +466,7 @@ export const App: React.FC = () => {
             disabled={isPlayingAny}
             health={health}
             stats={stats}
+            updateInfo={updateInfo}
           />
           <MobileTopBar
             activeView={activeView}
@@ -362,57 +482,79 @@ export const App: React.FC = () => {
       )}
 
       <main className="relative flex-1 min-h-0 h-full overflow-hidden">
-        {activePlan ? (
-          <Scene1PlayView
-            plan={activePlan}
-            settings={settings}
-            nativeTtsAvailable={Boolean(health?.native_tts_available)}
-            onFinish={handleFinishAnySession}
-            onCancel={() => setActivePlan(null)}
-          />
-        ) : activeView === "scene1" ? (
-          <Scene1SetupView
-            settings={settings}
-            presets={presets}
-            health={health}
-            isStarting={isStarting}
-            onUpdateSettings={handleUpdateSettings}
-            onStartTraining={() => void startScene1Training()}
-            onCreatePreset={handleCreatePreset}
-            onSelectPreset={handleSelectPreset}
-            onDeletePreset={handleDeletePreset}
-          />
-        ) : activeView === "scene2" ? (
-          <Scene2StroopView
-            settings={settings}
-            nativeTtsAvailable={Boolean(health?.native_tts_available)}
-            onPlayingChange={setSubScenePlaying}
-            onSessionComplete={handleFinishAnySession}
-          />
-        ) : activeView === "scene3" ? (
-          <Scene3MotView
-            settings={settings}
-            onPlayingChange={setSubScenePlaying}
-            onSessionComplete={handleFinishAnySession}
-          />
-        ) : activeView === "scene4" ? (
-          <Scene4GoNoGoView
-            settings={settings}
-            nativeTtsAvailable={Boolean(health?.native_tts_available)}
-            onPlayingChange={setSubScenePlaying}
-            onSessionComplete={handleFinishAnySession}
-          />
-        ) : activeView === "history" ? (
-          <HistoryView
-            stats={stats}
-            sessions={sessions}
-            onReplayConfig={handleReplayHistoryConfig}
-            onJumpScene={setActiveView}
-            onDeleteSession={handleDeleteSession}
-          />
-        ) : (
-          <ScenesHubView onSelectScene={setActiveView} />
-        )}
+        <ErrorBoundary label="训练舞台">
+          {activePlan ? (
+            <Scene1PlayView
+              plan={activePlan}
+              settings={settings}
+              nativeTtsAvailable={Boolean(health?.native_tts_available)}
+              onFinish={(p) => void handleFinishStandaloneSession(p)}
+              onCancel={() => setActivePlan(null)}
+            />
+          ) : activeView === "workout" ? (
+            <DailyWorkoutView
+              settings={settings}
+              profile={profile}
+              nativeTtsAvailable={Boolean(health?.native_tts_available)}
+              onPlayingChange={setSubScenePlaying}
+              onRecordStageSession={handleRecordWorkoutStage}
+              onMarkWorkoutDone={handleMarkWorkoutDone}
+              onJumpScene={setActiveView}
+              onOpenRetest={() => setShowRetestModal(true)}
+            />
+          ) : activeView === "scene1" ? (
+            <Scene1SetupView
+              settings={settings}
+              adaptiveLevel={profile.adaptive_levels.scene_1_dual_object}
+              presets={presets}
+              health={health}
+              isStarting={isStarting}
+              onUpdateSettings={handleUpdateSettings}
+              onStartTraining={() => void startScene1Training()}
+              onCreatePreset={handleCreatePreset}
+              onSelectPreset={handleSelectPreset}
+              onDeletePreset={handleDeletePreset}
+            />
+          ) : activeView === "scene2" ? (
+            <Scene2StroopView
+              settings={settings}
+              adaptiveLevel={profile.adaptive_levels.scene_2_stroop}
+              nativeTtsAvailable={Boolean(health?.native_tts_available)}
+              onPlayingChange={setSubScenePlaying}
+              onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
+            />
+          ) : activeView === "scene3" ? (
+            <Scene3MotView
+              settings={settings}
+              adaptiveLevel={profile.adaptive_levels.scene_3_mot_3d}
+              onPlayingChange={setSubScenePlaying}
+              onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
+            />
+          ) : activeView === "scene4" ? (
+            <Scene4GoNoGoView
+              settings={settings}
+              adaptiveLevel={profile.adaptive_levels.scene_4_gonogo}
+              nativeTtsAvailable={Boolean(health?.native_tts_available)}
+              onPlayingChange={setSubScenePlaying}
+              onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
+            />
+          ) : activeView === "history" ? (
+            <HistoryView
+              stats={stats}
+              profile={profile}
+              settings={settings}
+              sessions={sessions}
+              onReplayConfig={handleReplayHistoryConfig}
+              onJumpScene={setActiveView}
+              onDeleteSession={handleDeleteSession}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
+              onUpdateReminder={handleUpdateReminder}
+            />
+          ) : (
+            <ScenesHubView onSelectScene={setActiveView} />
+          )}
+        </ErrorBoundary>
       </main>
 
       {!isPlayingAny && (
@@ -427,12 +569,24 @@ export const App: React.FC = () => {
 
       <SessionSummaryModal
         session={summarySession}
+        adaptiveMessage={adaptiveMessage}
         onReplay={() => void startScene1Training()}
-        onBackToSetup={() => setSummarySession(null)}
+        onBackToSetup={() => {
+          setSummarySession(null);
+          setAdaptiveMessage(null);
+        }}
         onViewHistory={() => {
           setSummarySession(null);
+          setAdaptiveMessage(null);
           setActiveView("history");
         }}
+      />
+
+      <OnboardingModal
+        open={showOnboarding}
+        isRetest={showRetestModal}
+        onComplete={(patch, goWorkout) => void handleCompleteOnboarding(patch, goWorkout)}
+        onCloseRetest={() => setShowRetestModal(false)}
       />
 
       {toast && (

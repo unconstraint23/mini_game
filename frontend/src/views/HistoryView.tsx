@@ -1,12 +1,17 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  Bell,
   Calendar,
   Clock,
+  Download,
   EyeOff,
   Flame,
   Play,
+  Radar,
   Trash2,
+  TrendingUp,
+  Upload,
   Zap,
 } from "lucide-react";
 import {
@@ -15,15 +20,22 @@ import {
   type SceneId,
   type StatsOverview,
   type TrainingSession,
+  type UserProfile,
+  type UserSettings,
 } from "../types/game";
-import { TactileCard } from "../components/uiverse/UiverseControls";
+import { GlowToggle, TactileCard } from "../components/uiverse/UiverseControls";
 
 interface HistoryViewProps {
   stats: StatsOverview | null;
+  profile: UserProfile;
+  settings: UserSettings;
   sessions: TrainingSession[];
   onReplayConfig: (session: TrainingSession) => void;
   onJumpScene: (view: AppView) => void;
   onDeleteSession: (sessionId: number) => Promise<void>;
+  onExportBackup: () => Promise<void>;
+  onImportBackup: (fileText: string) => Promise<void>;
+  onUpdateReminder: (enabled: boolean, timeHHMM: string) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -54,14 +66,106 @@ function sceneIdToView(sceneId: string): AppView {
   return "scene1";
 }
 
+/** Pure SVG 4D Capability Radar Chart */
+const RadarSvgChart: React.FC<{
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  grade: string;
+  overall: number;
+}> = ({ a, b, c, d, grade, overall }) => {
+  const cx = 130;
+  const cy = 125;
+  const R = 78;
+
+  // Top (Auditory), Right (Inhibition), Bottom (Tracking), Left (Stop Control)
+  const pt = (angleDeg: number, val: number) => {
+    const rad = ((angleDeg - 90) * Math.PI) / 180;
+    const dist = (Math.max(10, Math.min(100, val)) / 100) * R;
+    return `${(cx + Math.cos(rad) * dist).toFixed(1)},${(cy + Math.sin(rad) * dist).toFixed(1)}`;
+  };
+
+  const rings = [25, 50, 75, 100];
+  const polyPoints = [pt(0, a), pt(90, b), pt(180, c), pt(270, d)].join(" ");
+
+  return (
+    <div className="flex flex-col sm:flex-row items-center justify-around gap-4">
+      <svg viewBox="0 0 260 250" className="w-56 h-52 shrink-0 overflow-visible">
+        {rings.map((pct) => {
+          const ringPoly = [pt(0, pct), pt(90, pct), pt(180, pct), pt(270, pct)].join(" ");
+          return (
+            <polygon
+              key={pct}
+              points={ringPoly}
+              fill="none"
+              stroke="rgba(148,163,184,0.18)"
+              strokeWidth="1"
+            />
+          );
+        })}
+        <line x1={cx} y1={cy - R} x2={cx} y2={cy + R} stroke="rgba(148,163,184,0.2)" />
+        <line x1={cx - R} y1={cy} x2={cx + R} y2={cy} stroke="rgba(148,163,184,0.2)" />
+
+        <polygon
+          points={polyPoints}
+          fill="rgba(34, 211, 238, 0.24)"
+          stroke="#22d3ee"
+          strokeWidth="2.5"
+        />
+
+        {[
+          { deg: 0, val: a },
+          { deg: 90, val: b },
+          { deg: 180, val: c },
+          { deg: 270, val: d },
+        ].map((item, idx) => {
+          const [px, py] = pt(item.deg, item.val).split(",");
+          return <circle key={idx} cx={px} cy={py} r="4" fill="#fbbf24" stroke="#0f172a" strokeWidth="1.5" />;
+        })}
+
+        <text x={cx} y={24} textAnchor="middle" className="fill-cyan-300 text-[11px] font-bold">
+          听觉切换 {a}
+        </text>
+        <text x={cx + R + 12} y={cy + 4} textAnchor="start" className="fill-fuchsia-300 text-[11px] font-bold">
+          抗干扰 {b}
+        </text>
+        <text x={cx} y={cy + R + 20} textAnchor="middle" className="fill-sky-300 text-[11px] font-bold">
+          空间追踪 {c}
+        </text>
+        <text x={cx - R - 12} y={cy + 4} textAnchor="end" className="fill-amber-300 text-[11px] font-bold">
+          急停 {d}
+        </text>
+      </svg>
+
+      <div className="space-y-2.5 text-center sm:text-left">
+        <div className="inline-flex items-baseline gap-2 px-4 py-2 rounded-2xl bg-slate-950 border border-cyan-400/30">
+          <span className="text-xs text-slate-400">四维综合评级</span>
+          <span className="text-3xl font-black text-amber-300">{grade}</span>
+          <span className="text-sm font-bold text-cyan-300 tabular-nums">({overall}分)</span>
+        </div>
+        <p className="text-xs text-slate-400 max-w-xs leading-relaxed">
+          综合最近各场景表现与基准速度加权计算。坚持每日 5 分钟组合课表可均衡拉升短板维度。
+        </p>
+      </div>
+    </div>
+  );
+};
+
 export const HistoryView: React.FC<HistoryViewProps> = ({
   stats,
+  profile,
+  settings,
   sessions,
   onReplayConfig,
   onJumpScene,
   onDeleteSession,
+  onExportBackup,
+  onImportBackup,
+  onUpdateReminder,
 }) => {
   const [filterScene, setFilterScene] = useState<"all" | SceneId>("all");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredSessions =
     filterScene === "all"
@@ -73,14 +177,64 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     ...(stats?.recent_7_days.map((d) => d.duration_sec) ?? [60])
   );
 
+  // Last 14 sessions chronological focus score & RT trend
+  const trendSessions = [...sessions].slice(0, 14).reverse();
+
+  const radar = stats?.radar ?? {
+    auditory_agility: 55,
+    impulse_inhibition: 55,
+    spatial_tracking: 55,
+    stop_control: 55,
+    overall_score: 55,
+    grade: "B" as const,
+  };
+
+  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    await onImportBackup(text);
+  };
+
   return (
     <div className="h-full w-full overflow-y-auto px-4 sm:px-7 pt-4 sm:pt-7 pb-24 md:pb-10">
       <div className="mx-auto max-w-5xl space-y-5 sm:space-y-6">
-        <div>
-          <h2 className="text-2xl font-extrabold text-white tracking-tight">训练记录与专注统计</h2>
-          <p className="text-xs text-slate-400 mt-1">
-            本地离线安全持久化记录全部 4 大场景的反应力与专注力成长档案
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-2xl font-extrabold text-white tracking-tight">
+              神经成长雷达与专注档案
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              段位：{profile.rank_tier} · 本地持久化防丢保护已开启，支持跨设备备份迁移
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void onExportBackup()}
+              className="ui-chip text-cyan-200 border-cyan-500/35"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>导出备份 (.json)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="ui-chip text-amber-200 border-amber-500/35"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>导入恢复</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleFilePicked(e)}
+              className="hidden"
+            />
+          </div>
         </div>
 
         {/* KPI Cards */}
@@ -130,8 +284,126 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </TactileCard>
         </div>
 
+        {/* 4D Capability Radar + 14-Session Trend Line */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
+          <TactileCard className="p-5 sm:p-6">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <Radar className="w-4 h-4 text-cyan-300" />
+                <h3 className="text-sm font-bold text-white">四维神经能力雷达</h3>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Lv.{profile.adaptive_levels.scene_1_dual_object}/
+                {profile.adaptive_levels.scene_2_stroop}/
+                {profile.adaptive_levels.scene_3_mot_3d}/
+                {profile.adaptive_levels.scene_4_gonogo}
+              </span>
+            </div>
+            <RadarSvgChart
+              a={radar.auditory_agility}
+              b={radar.impulse_inhibition}
+              c={radar.spatial_tracking}
+              d={radar.stop_control}
+              grade={radar.grade}
+              overall={radar.overall_score}
+            />
+          </TactileCard>
+
+          <TactileCard className="p-5 sm:p-6 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-300" />
+                  <h3 className="text-sm font-bold text-white">近 14 局专注评分成长曲线</h3>
+                </div>
+                <span className="text-xs text-slate-400">
+                  {trendSessions.length > 0 ? `共 ${trendSessions.length} 个采样点` : "完成首训后生成曲线"}
+                </span>
+              </div>
+
+              {trendSessions.length < 2 ? (
+                <div className="h-36 flex items-center justify-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-2xl">
+                  完成至少 2 局训练后自动绘制个人神经提速趋势线
+                </div>
+              ) : (
+                <svg viewBox="0 0 320 130" className="w-full h-36 overflow-visible">
+                  {[25, 50, 75, 100].map((val) => {
+                    const y = 115 - (val / 100) * 95;
+                    return (
+                      <line
+                        key={val}
+                        x1={10}
+                        y1={y}
+                        x2={310}
+                        y2={y}
+                        stroke="rgba(148,163,184,0.14)"
+                        strokeDasharray="3 3"
+                      />
+                    );
+                  })}
+                  <polyline
+                    fill="none"
+                    stroke="#34d399"
+                    strokeWidth="2.5"
+                    points={trendSessions
+                      .map((s, idx) => {
+                        const x =
+                          16 +
+                          (idx / Math.max(1, trendSessions.length - 1)) * 288;
+                        const y = 115 - (Math.max(10, Math.min(100, s.focus_score)) / 100) * 95;
+                        return `${x.toFixed(1)},${y.toFixed(1)}`;
+                      })
+                      .join(" ")}
+                  />
+                  {trendSessions.map((s, idx) => {
+                    const x =
+                      16 + (idx / Math.max(1, trendSessions.length - 1)) * 288;
+                    const y = 115 - (Math.max(10, Math.min(100, s.focus_score)) / 100) * 95;
+                    return (
+                      <circle
+                        key={s.session_uid}
+                        cx={x}
+                        cy={y}
+                        r="3.5"
+                        fill="#22d3ee"
+                        stroke="#0f172a"
+                        strokeWidth="1.5"
+                      >
+                        <title>{`${s.focus_score} 分 (${formatDateTime(s.ended_at)})`}</title>
+                      </circle>
+                    );
+                  })}
+                </svg>
+              )}
+            </div>
+
+            {/* Daily Local Reminder Setting */}
+            <div className="pt-3 mt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex-1 min-w-[200px]">
+                <GlowToggle
+                  checked={settings.daily_reminder_enabled}
+                  onChange={(v) => onUpdateReminder(v, settings.daily_reminder_time)}
+                  label="每日定时训练本地提醒"
+                  description="离线本地定时通知，养成每日 5 分钟激活习惯"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 rounded-xl bg-slate-950 border border-slate-800 px-3 py-1.5">
+                <Bell className="w-3.5 h-3.5 text-amber-300" />
+                <input
+                  type="time"
+                  value={settings.daily_reminder_time}
+                  onChange={(e) =>
+                    onUpdateReminder(settings.daily_reminder_enabled, e.target.value || "20:30")
+                  }
+                  className="bg-transparent text-xs font-bold text-white outline-none"
+                />
+              </div>
+            </div>
+          </TactileCard>
+        </div>
+
         {/* 7-Day Activity Chart */}
-        <TactileCard className="p-6">
+        <TactileCard className="p-5 sm:p-6">
           <div className="flex items-center justify-between mb-5">
             <div className="flex items-center gap-2">
               <Calendar className="w-4 h-4 text-cyan-300" />
@@ -177,7 +449,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </TactileCard>
 
         {/* Sessions History List with Scene Filter */}
-        <TactileCard className="p-6">
+        <TactileCard className="p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h3 className="text-sm font-bold text-white">近期训练明细</h3>
             <div className="flex flex-wrap gap-1.5">
@@ -204,7 +476,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
           {filteredSessions.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
-              当前筛选下暂无训练记录，去左侧任意训练场景开启一次挑战吧！
+              当前筛选下暂无训练记录，先去开启一组「今日 5 分钟特训」吧！
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -218,7 +490,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                 return (
                   <div
-                    key={s.id}
+                    key={s.session_uid || s.id}
                     className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-slate-950/75 border border-slate-800/80 px-4 py-3.5 hover:border-cyan-500/35 transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
@@ -241,6 +513,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             {s.scene_id === "scene_1_dual_object" ? " ⇄ " : " · "}
                             {s.item_b}
                           </span>
+                          {Boolean(extra.daily_workout) && (
+                            <span className="rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200 px-2 py-0.5 text-[10px]">
+                              每日课表
+                            </span>
+                          )}
                           {s.blind_mode && s.scene_id !== "scene_3_mot_3d" && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 text-indigo-300 px-2 py-0.5 text-[10px]">
                               <EyeOff className="w-2.5 h-2.5" />
@@ -261,6 +538,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                             <>
                               <span>指令 {s.total_cues} 次</span>
                               <span>换手 {s.swap_count_completed} 次</span>
+                              {typeof extra.accuracy_pct === "number" && (
+                                <span>准确率 {extra.accuracy_pct}%</span>
+                              )}
+                              {Number(extra.avg_reaction_ms ?? 0) > 0 && (
+                                <span>均速 {extra.avg_reaction_ms}ms</span>
+                              )}
                             </>
                           )}
                           {s.scene_id === "scene_2_stroop" && (
@@ -312,7 +595,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <button
                         type="button"
                         title="删除此记录"
-                        onClick={() => onDeleteSession(s.id)}
+                        onClick={() => void onDeleteSession(s.id)}
                         className="w-8 h-8 rounded-xl bg-slate-900 border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-500/40 flex items-center justify-center cursor-pointer transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

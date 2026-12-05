@@ -8,6 +8,7 @@ import {
   Palette,
   Sparkles,
   Timer,
+  Zap,
 } from "lucide-react";
 import type { AppView, HealthResponse, StatsOverview } from "../types/game";
 
@@ -25,8 +26,8 @@ export const MobileTopBar: React.FC<MobileNavProps> = ({
   stats,
 }) => {
   return (
-    <header className="md:hidden shrink-0 safe-top px-4 pb-2.5 border-b border-slate-800/80 bg-[#090F1E]/95 backdrop-blur-xl flex items-center justify-between gap-2 z-20 select-none">
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header className="md:hidden shrink-0 safe-top px-3.5 pb-2.5 border-b border-slate-800/80 bg-[#090F1E]/95 backdrop-blur-xl flex items-center justify-between gap-2 z-20 select-none">
+      <div className="flex items-center gap-2 min-w-0">
         <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-400 via-sky-500 to-orange-500 p-[1.5px] shrink-0">
           <div className="w-full h-full rounded-[10.5px] bg-slate-950 flex items-center justify-center">
             <Sparkles className="w-4 h-4 text-cyan-300" />
@@ -41,26 +42,40 @@ export const MobileTopBar: React.FC<MobileNavProps> = ({
               }`}
             />
           </div>
-          <div className="text-[10px] text-slate-400 truncate">灵动反应 · 专注力训练</div>
+          <div className="text-[10px] text-slate-400 truncate">v2.0 四维专注训练</div>
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
-        <div className="inline-flex items-center gap-1 rounded-full bg-slate-900/90 border border-slate-800 px-2.5 py-1 text-[11px] font-bold text-amber-300">
-          <Flame className="w-3.5 h-3.5" />
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => onSelectView("workout")}
+          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+            activeView === "workout"
+              ? "bg-amber-500/20 border-amber-400/55 text-amber-200"
+              : "bg-slate-900/90 border-slate-800 text-amber-300"
+          }`}
+        >
+          <Zap className="w-3 h-3" />
+          <span>5m特训</span>
+        </button>
+
+        <div className="inline-flex items-center gap-1 rounded-full bg-slate-900/90 border border-slate-800 px-2 py-1 text-[11px] font-bold text-cyan-300">
+          <Flame className="w-3 h-3 text-amber-300" />
           <span className="tabular-nums">{stats?.streak_days ?? 0}天</span>
         </div>
+
         <button
           type="button"
           onClick={() => onSelectView("scenes")}
-          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
             activeView === "scenes"
               ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
               : "bg-slate-900/90 border-slate-800 text-slate-300"
           }`}
+          title="训练场景库"
         >
           <Grid2x2 className="w-3.5 h-3.5" />
-          <span>场景库</span>
         </button>
       </div>
     </header>
@@ -98,7 +113,7 @@ export const MobileBottomNav: React.FC<{
     },
     {
       id: "history",
-      label: "档案",
+      label: "雷达",
       icon: <BarChart3 className="w-5 h-5" />,
       activeColor: "text-emerald-300 bg-emerald-500/15 border-emerald-400/35",
     },

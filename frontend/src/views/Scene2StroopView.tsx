@@ -20,6 +20,7 @@ import type {
   UserSettings,
 } from "../types/game";
 import { api } from "../services/api";
+import { getScene2AdaptiveParams } from "../services/adaptiveDifficulty";
 import { nativeBridge } from "../services/native";
 import { soundFx } from "../services/soundFx";
 import { speechManager } from "../services/speech";
@@ -30,8 +31,17 @@ import {
   TactileCard,
 } from "../components/uiverse/UiverseControls";
 
+export interface SubSceneWorkoutConfig {
+  durationSec: number;
+  adaptiveLevel: number;
+  banner: string;
+  onAbortWorkout: () => void;
+}
+
 interface Scene2StroopViewProps {
   settings: UserSettings;
+  adaptiveLevel?: number;
+  workoutConfig?: SubSceneWorkoutConfig;
   nativeTtsAvailable: boolean;
   onPlayingChange: (playing: boolean) => void;
   onSessionComplete: (payload: SessionPayload) => void;
@@ -127,16 +137,25 @@ function buildFallbackStroopPlan(
 
 export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
   settings,
+  adaptiveLevel = 2,
+  workoutConfig,
   nativeTtsAvailable,
   onPlayingChange,
   onSessionComplete,
 }) => {
+  const adaptivePreset = getScene2AdaptiveParams(workoutConfig?.adaptiveLevel ?? adaptiveLevel);
   // Setup config
-  const [mode, setMode] = useState<"ink" | "mixed">("ink");
-  const [durationSec, setDurationSec] = useState(60);
-  const [conflictRatio, setConflictRatio] = useState(0.8);
+  const [mode, setMode] = useState<"ink" | "mixed">(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.mode : "ink"
+  );
+  const [durationSec, setDurationSec] = useState(workoutConfig?.durationSec ?? 60);
+  const [conflictRatio, setConflictRatio] = useState(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.conflict_ratio : 0.8
+  );
   const [trialTimeoutMs, setTrialTimeoutMs] = useState(2200);
-  const [voiceInterference, setVoiceInterference] = useState(false);
+  const [voiceInterference, setVoiceInterference] = useState(
+    workoutConfig ? adaptivePreset.audio_distractor : false
+  );
 
   // Runtime state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -208,6 +227,10 @@ export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
         Math.max(1, Math.round((performance.now() - st.sessionStartMs) / 1000))
       );
       const total = st.correct + st.wrong;
+      if (!completed && workoutConfig) {
+        workoutConfig.onAbortWorkout();
+        return;
+      }
       if (!completed && total === 0) {
         return;
       }
@@ -260,6 +283,7 @@ export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
       settings.sound_fx_enabled,
       trialTimeoutMs,
       voiceInterference,
+      workoutConfig,
     ]
   );
 
@@ -443,6 +467,15 @@ export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
       setIsStarting(false);
     }
   };
+
+  const autoLaunchedRef = useRef(false);
+  useEffect(() => {
+    if (workoutConfig && !autoLaunchedRef.current) {
+      autoLaunchedRef.current = true;
+      void handleStart();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workoutConfig]);
 
   if (isPlaying && plan) {
     const trial = plan.trials[trialIdx];

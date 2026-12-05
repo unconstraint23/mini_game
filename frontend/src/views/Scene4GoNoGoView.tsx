@@ -18,6 +18,7 @@ import type {
   UserSettings,
 } from "../types/game";
 import { api } from "../services/api";
+import { getScene4AdaptiveParams } from "../services/adaptiveDifficulty";
 import { nativeBridge } from "../services/native";
 import { soundFx } from "../services/soundFx";
 import { speechManager } from "../services/speech";
@@ -30,6 +31,13 @@ import {
 
 interface Scene4GoNoGoViewProps {
   settings: UserSettings;
+  adaptiveLevel?: number;
+  workoutConfig?: {
+    durationSec: number;
+    adaptiveLevel: number;
+    banner: string;
+    onAbortWorkout: () => void;
+  };
   nativeTtsAvailable: boolean;
   onPlayingChange: (playing: boolean) => void;
   onSessionComplete: (payload: SessionPayload) => void;
@@ -109,17 +117,24 @@ function buildFallbackGoNoGoPlan(
 
 export const Scene4GoNoGoView: React.FC<Scene4GoNoGoViewProps> = ({
   settings,
+  adaptiveLevel = 2,
+  workoutConfig,
   nativeTtsAvailable,
   onPlayingChange,
   onSessionComplete,
 }) => {
+  const adaptivePreset = getScene4AdaptiveParams(workoutConfig?.adaptiveLevel ?? adaptiveLevel);
   // Setup config
   const [goInput, setGoInput] = useState("拍手, 出拳");
   const [nogoInput, setNogoInput] = useState("停, 别动");
-  const [durationSec, setDurationSec] = useState(60);
-  const [nogoRatio, setNogoRatio] = useState(0.3);
+  const [durationSec, setDurationSec] = useState(workoutConfig?.durationSec ?? 60);
+  const [nogoRatio, setNogoRatio] = useState(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.nogo_ratio : 0.3
+  );
   const [pace, setPace] = useState<"standard" | "fast" | "extreme">("standard");
-  const [responseWindowMs, setResponseWindowMs] = useState(1200);
+  const [responseWindowMs, setResponseWindowMs] = useState(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.response_window_ms : 1200
+  );
   const [blindAudio, setBlindAudio] = useState(false);
 
   // Runtime state
@@ -197,6 +212,10 @@ export const Scene4GoNoGoView: React.FC<Scene4GoNoGoViewProps> = ({
         Math.max(1, Math.round((performance.now() - e.startPerfMs) / 1000))
       );
       const totalTrials = e.goHits + e.goMisses + e.nogoInhibits + e.falseAlarms;
+      if (!completed && workoutConfig) {
+        workoutConfig.onAbortWorkout();
+        return;
+      }
       if (!completed && totalTrials === 0) {
         return;
       }
@@ -253,6 +272,7 @@ export const Scene4GoNoGoView: React.FC<Scene4GoNoGoViewProps> = ({
       onSessionComplete,
       responseWindowMs,
       settings.sound_fx_enabled,
+      workoutConfig,
     ]
   );
 
@@ -454,6 +474,15 @@ export const Scene4GoNoGoView: React.FC<Scene4GoNoGoViewProps> = ({
       setIsStarting(false);
     }
   };
+
+  const autoLaunchedRef = useRef(false);
+  useEffect(() => {
+    if (workoutConfig && !autoLaunchedRef.current) {
+      autoLaunchedRef.current = true;
+      void handleStart();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workoutConfig]);
 
   if (isPlaying && plan) {
     return (

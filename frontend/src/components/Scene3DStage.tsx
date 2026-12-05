@@ -95,6 +95,12 @@ export const Scene3DStage: React.FC<Scene3DStageProps> = ({
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglFailed(true);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+
     const scene = new THREE.Scene();
     const initW = container.clientWidth || 800;
     const initH = Math.max(1, container.clientHeight || 480);
@@ -353,6 +359,7 @@ export const Scene3DStage: React.FC<Scene3DStageProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
       renderer.dispose();
       scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {

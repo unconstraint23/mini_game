@@ -1,10 +1,23 @@
-const CACHE_NAME = "neuropulse-pwa-v1.2.1";
+const CACHE_NAME = "neuropulse-pwa-v2.0.0";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./icon-192.png",
   "./icon-512.png",
+  "./audio/cues/swap.m4a",
+  "./audio/cues/ready.m4a",
+  "./audio/cues/start.m4a",
+  "./audio/cues/complete.m4a",
+  "./audio/cues/num_3.m4a",
+  "./audio/cues/num_2.m4a",
+  "./audio/cues/num_1.m4a",
+  "./audio/cues/item_hongqiu.m4a",
+  "./audio/cues/item_lanqiu.m4a",
+  "./audio/cues/col_hong.m4a",
+  "./audio/cues/col_lan.m4a",
+  "./audio/cues/col_lv.m4a",
+  "./audio/cues/col_huang.m4a",
 ];
 
 self.addEventListener("install", (event) => {
@@ -47,7 +60,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first for hashed static assets (JS/CSS/icons)
+  // Cache-first for static assets (JS/CSS/icons/offline audio cues)
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;

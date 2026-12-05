@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. v1.2.0). Leave empty to use package.json version."
+        description: "Release tag name (e.g. v2.0.0). Leave empty to use package.json version."
         required: false
         default: ""
   push:
@@ -25,27 +25,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Install Python backend dependencies
-        run: |
-          python3 -m venv backend/.venv
-          backend/.venv/bin/pip install -r backend/requirements.txt
-
-      - name: Run Python backend tests
-        working-directory: backend
-        run: .venv/bin/pytest -v
 
       - name: Install Node dependencies
         run: pnpm run install:all
 
       - name: Build frontend & Electron
         run: pnpm run build
-
-      - name: Build Python sidecar
-        run: pnpm run build:backend
 
       - name: Package macOS installer
         env:
@@ -70,20 +55,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Install Python backend dependencies
-        shell: pwsh
-        run: |
-          python -m venv backend/.venv
-          backend/.venv/Scripts/pip.exe install -r backend/requirements.txt
-
-      - name: Run Python backend tests
-        shell: pwsh
-        working-directory: backend
-        run: .venv/Scripts/pytest.exe -v
 
       - name: Install Node dependencies
         shell: pwsh
@@ -92,10 +63,6 @@ jobs:
       - name: Build frontend & Electron
         shell: pwsh
         run: pnpm run build
-
-      - name: Build Python sidecar
-        shell: pwsh
-        run: pnpm run build:backend
 
       - name: Package Windows 11 installer
         shell: pwsh
@@ -189,19 +156,20 @@ jobs:
           printf 'Uploading %s\n' "${ASSETS[@]}"
 
           cat << 'EOF' > release-notes.md
-          ## NeuroPulse · 灵动反应训练（桌面端 & 移动端）
+          ## NeuroPulse v2.0 · 灵动反应与专注力特训（全端极速离线版）
 
-          开箱即用、零环境依赖、全离线可用的反应力与专注力训练工具，内置 4 大核心训练场景：
-          - **场景 1**：双物听觉反应 + 中途「请换手」5 秒倒计时 + Three.js 3D 轨道互换
+          零环境依赖、全离线极速秒开的神经反应力与专注力训练工具，内置 **每日 5 分钟组合课表**、**自适应难度引擎** 与 **4 大核心训练场景**：
+          - **场景 1**：双物听觉反应 + 中途「请换手」5 秒倒计时 + 左右反转触控/声控真实测速（测任务切换损耗 Swap Cost）
           - **场景 2**：Stroop 色词抗干扰挑战（高对比度「看颜色 / 看字义」双灯切换 + 语音干扰）
           - **场景 3**：3D 多球视觉追踪 (MOT)（Three.js 三维物理碰撞 + 桌面鼠标/手机触控拾取）
           - **场景 4**：听觉 Go / No-Go 急停反射训练（自定义词库 + 毫秒级反应拍击）
+          - **成长档案**：四维能力雷达图 + 历史反应时折线 + 一键 JSON 备份导出/恢复 + 内置核心离线中文语音包
 
           ### 直接下载（点击即下）
-          - **Android 手机 / 平板**：下载 `NeuroPulse-Android.apk`（离线本地引擎 + 系统原生语音 + 触感震动）
+          - **iPhone / iPad & 在线即玩（免费离线 PWA）**：https://unconstraint23.github.io/mini_game/
+          - **Android 手机 / 平板**：下载 `NeuroPulse-Android.apk`
           - **macOS (Apple Silicon M1/M2/M3/M4)**：下载 `NeuroPulse-macOS-arm64.dmg`（或 `.zip`）
           - **Windows 11 (64 位)**：下载 `NeuroPulse-Win11-Setup.exe`（安装版）或 `NeuroPulse-Win11-Portable.exe`（免安装便携版）
-          - **iOS (iPhone / iPad)**：仓库已内置 Capacitor SwiftPM Xcode 工程（`frontend/ios`），用 Xcode 打开即可直连真机安装或导出 IPA。
 
           > **macOS 首次打开提示说明**：本安装包已通过苹果 `codesign --verify --deep --strict` 深度完整性自签名校验。首次从浏览器下载打开若系统提示“无法验证开发者”，在「系统设置 → 隐私与安全性」底部点击 **「仍要打开」**（或在终端执行 `xattr -cr /Applications/NeuroPulse.app`）即可直接打开。
           EOF

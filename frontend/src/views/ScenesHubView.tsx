@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, Eye, Palette, Sparkles, Timer } from "lucide-react";
+import { Activity, Eye, Palette, Timer, Zap } from "lucide-react";
 import type { AppView } from "../types/game";
 import { PushButton, TactileCard } from "../components/uiverse/UiverseControls";
 
@@ -74,13 +74,17 @@ export const ScenesHubView: React.FC<ScenesHubViewProps> = ({ onSelectScene }) =
               专注与反应力训练场景库
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              覆盖听觉辨识、前额叶抗干扰、3D 视觉追踪与急停冲动抑制，全部 4 大场景均已上线并接入 SQLite 统计档案
+              覆盖听觉切换、前额叶抗干扰、3D 视觉追踪与急停冲动抑制，全部接入四维成长雷达档案
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-3 py-1 text-xs font-bold text-emerald-300">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>4 / 4 场景已就绪</span>
-          </span>
+          <button
+            type="button"
+            onClick={() => onSelectScene("workout")}
+            className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-400/40 px-3.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 transition cursor-pointer"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>前往今日 5 分钟组合课表 →</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

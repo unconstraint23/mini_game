@@ -1,6 +1,7 @@
 import React from "react";
 import {
   Activity,
+  ArrowUpCircle,
   BarChart3,
   Cpu,
   Eye,
@@ -10,8 +11,9 @@ import {
   Palette,
   Sparkles,
   Timer,
+  Zap,
 } from "lucide-react";
-import type { AppView, HealthResponse, StatsOverview } from "../types/game";
+import type { AppUpdateInfo, AppView, HealthResponse, StatsOverview } from "../types/game";
 
 interface SidebarNavProps {
   activeView: AppView;
@@ -19,6 +21,7 @@ interface SidebarNavProps {
   disabled?: boolean;
   health: HealthResponse | null;
   stats: StatsOverview | null;
+  updateInfo?: AppUpdateInfo | null;
 }
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
@@ -27,10 +30,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   disabled = false,
   health,
   stats,
+  updateInfo,
 }) => {
   const isMac =
     typeof window !== "undefined" &&
-    (window.neuropulse?.platform === "darwin" || navigator.platform.toLowerCase().includes("mac"));
+    (window.neuropulse?.platform === "darwin" ||
+      navigator.platform.toLowerCase().includes("mac"));
 
   const sceneItems: {
     id: AppView;
@@ -40,9 +45,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     accent: string;
   }[] = [
     {
+      id: "workout",
+      label: "今日 5 分钟特训",
+      sub: "四维串联课表 · 智能定级",
+      icon: <Zap className="w-4 h-4" />,
+      accent: "text-amber-300 bg-amber-400/20",
+    },
+    {
       id: "scene1",
       label: "场景 1 · 双物反应",
-      sub: "听觉播报 + 换手倒计时",
+      sub: "换手反转测速 + 声控计时",
       icon: <Activity className="w-4 h-4" />,
       accent: "text-cyan-300 bg-cyan-400/20",
     },
@@ -73,23 +85,35 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     {
       id: "scenes",
       label: "训练场景库",
-      sub: "全部 4 个专注力模块",
+      sub: "全部模块与玩法总览",
       icon: <Grid2x2 className="w-4 h-4" />,
     },
     {
       id: "history",
-      label: "训练记录与统计",
-      sub: "SQLite 本地专注档案",
+      label: "成长雷达与档案",
+      sub: "四维雷达 · 趋势 · 备份",
       icon: <BarChart3 className="w-4 h-4" />,
     },
   ];
 
   const todayMin = Math.round((stats?.today_focus_sec ?? 0) / 60);
 
+  const handleOpenUpdate = () => {
+    if (!updateInfo) return;
+    const targetUrl = updateInfo.downloadUrl || updateInfo.releaseUrl;
+    if (window.neuropulse?.openExternal) {
+      void window.neuropulse.openExternal(targetUrl);
+    } else {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    }
+  };
+
   return (
     <aside className="hidden md:flex w-64 shrink-0 h-full flex-col border-r border-slate-800/80 bg-[#090F1E]/95 backdrop-blur-xl select-none">
       {/* Draggable header with macOS traffic light clearance */}
-      <div className={`ui-drag-region px-5 ${isMac ? "pt-11" : "pt-5"} pb-4 border-b border-slate-800/70`}>
+      <div
+        className={`ui-drag-region px-5 ${isMac ? "pt-11" : "pt-5"} pb-4 border-b border-slate-800/70`}
+      >
         <div className="flex items-center gap-3">
           <div className="relative w-10 h-10 rounded-2xl bg-gradient-to-br from-cyan-400 via-sky-500 to-orange-500 p-[1.5px] shadow-[0_0_24px_-4px_rgba(34,211,238,0.6)]">
             <div className="w-full h-full rounded-[14.5px] bg-slate-950 flex items-center justify-center">
@@ -97,9 +121,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             </div>
           </div>
           <div>
-            <h1 className="text-base font-extrabold tracking-tight text-white leading-tight">
-              NeuroPulse
-            </h1>
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-base font-extrabold tracking-tight text-white leading-tight">
+                NeuroPulse
+              </h1>
+              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-400/25">
+                v2.0
+              </span>
+            </div>
             <p className="text-[11px] text-cyan-300/80 font-medium">灵动反应 · 专注力工作室</p>
           </div>
         </div>
@@ -109,7 +138,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       <nav className="flex-1 px-3 py-3.5 space-y-4 overflow-y-auto">
         <div>
           <div className="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            训练场景
+            特训与场景
           </div>
           <div className="space-y-1">
             {sceneItems.map((item) => {
@@ -180,8 +209,22 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
         </div>
       </nav>
 
-      {/* Streak & Backend Status Footer */}
+      {/* Streak & Engine Status Footer */}
       <div className="p-3.5 space-y-2.5 border-t border-slate-800/70">
+        {updateInfo?.hasUpdate && (
+          <button
+            type="button"
+            onClick={handleOpenUpdate}
+            className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-xs font-bold hover:bg-emerald-500/25 transition cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <ArrowUpCircle className="w-4 h-4 shrink-0" />
+              发现新版 v{updateInfo.latestVersion}
+            </span>
+            <span className="text-[10px] underline shrink-0">立即更新</span>
+          </button>
+        )}
+
         <div className="rounded-2xl bg-gradient-to-br from-slate-900 to-slate-950 border border-slate-800/90 p-3.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-amber-300 text-xs font-bold">
@@ -209,17 +252,17 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             <Cpu className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <span className="text-slate-400 truncate">
               {health
-                ? health.db_path === "local-offline"
-                  ? "本地离线引擎已就绪"
-                  : "Python + SQLite 已就绪"
-                : "正在连接本地服务..."}
+                ? health.db_path === "electron-atomic-json"
+                  ? "桌面原子持久引擎已就绪"
+                  : "本地持久离线引擎已就绪"
+                : "正在初始化存储..."}
             </span>
           </div>
           {window.neuropulse?.openDataFolder && (
             <button
               type="button"
-              title="打开本地 SQLite 数据目录"
-              onClick={() => window.neuropulse?.openDataFolder()}
+              title="打开本地数据存档目录"
+              onClick={() => void window.neuropulse?.openDataFolder()}
               className="text-slate-500 hover:text-cyan-300 transition-colors cursor-pointer"
             >
               <FolderOpen className="w-3.5 h-3.5" />

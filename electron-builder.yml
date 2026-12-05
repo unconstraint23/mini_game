@@ -12,14 +12,8 @@ files:
   - frontend/dist/**/*
   - package.json
 
-extraResources:
-  - from: build-resources/backend
-    to: backend
-    filter:
-      - "**/*"
-
 mac:
-  category: public.app-category.games
+  category: public.app-category.healthcare-fitness
   icon: build-resources/icon.png
   hardenedRuntime: false
   artifactName: "NeuroPulse-macOS-${arch}.${ext}"

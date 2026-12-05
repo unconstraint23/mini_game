@@ -2,17 +2,26 @@ import React, { useEffect, useState } from "react";
 import {
   ArrowLeftRight,
   BookmarkPlus,
+  Box,
   Clock,
   EyeOff,
   Gauge,
+  Hand,
+  Mic,
   Play,
   Sliders,
   Sparkles,
   Trash2,
   Volume2,
-  Box,
+  Zap,
 } from "lucide-react";
-import type { HealthResponse, ItemPreset, TtsEngineMode, UserSettings } from "../types/game";
+import type {
+  HealthResponse,
+  ItemPreset,
+  Scene1FeedbackMode,
+  TtsEngineMode,
+  UserSettings,
+} from "../types/game";
 import { Scene3DStage } from "../components/Scene3DStage";
 import {
   GlowToggle,
@@ -20,11 +29,13 @@ import {
   SegmentedControl,
   TactileCard,
 } from "../components/uiverse/UiverseControls";
-import { speechManager } from "../services/speech";
+import { getScene1AdaptiveParams } from "../services/adaptiveDifficulty";
 import { soundFx } from "../services/soundFx";
+import { speechManager } from "../services/speech";
 
 interface Scene1SetupViewProps {
   settings: UserSettings;
+  adaptiveLevel: number;
   presets: ItemPreset[];
   health: HealthResponse | null;
   isStarting: boolean;
@@ -61,6 +72,7 @@ function detectPaceKey(minMs: number, maxMs: number): PaceKey {
 
 export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
   settings,
+  adaptiveLevel,
   presets,
   health,
   isStarting,
@@ -84,11 +96,22 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
     return unsub;
   }, []);
 
+  const adaptiveSuggestion = getScene1AdaptiveParams(adaptiveLevel);
   const paceKey = detectPaceKey(settings.min_interval_ms, settings.max_interval_ms);
   const itemsValid =
     settings.item_a.trim().length > 0 &&
     settings.item_b.trim().length > 0 &&
     settings.item_a.trim() !== settings.item_b.trim();
+
+  const handleApplyAdaptive = () => {
+    onUpdateSettings({
+      adaptive_enabled: true,
+      min_interval_ms: adaptiveSuggestion.min_interval_ms,
+      max_interval_ms: adaptiveSuggestion.max_interval_ms,
+      swap_count: adaptiveSuggestion.swap_count,
+      swap_countdown_sec: adaptiveSuggestion.swap_countdown_sec,
+    });
+  };
 
   const handleTestVoice = async () => {
     setTestingVoice(true);
@@ -132,13 +155,15 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
 
   const estimatedCues = Math.max(
     5,
-    Math.round((settings.duration_sec * 1000) / ((settings.min_interval_ms + settings.max_interval_ms) / 2))
+    Math.round(
+      (settings.duration_sec * 1000) / ((settings.min_interval_ms + settings.max_interval_ms) / 2)
+    )
   );
 
   return (
     <div className="relative h-full w-full overflow-y-auto">
-      {/* Subtle 3D Studio Preview Header Banner */}
       <div className="relative mx-auto max-w-5xl px-4 sm:px-7 pt-4 sm:pt-7 pb-24 md:pb-10 space-y-5 sm:space-y-6">
+        {/* Hero Header */}
         <div className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-gradient-to-br from-slate-900/95 via-[#0B1325]/95 to-slate-950/95 p-5 sm:p-6 shadow-2xl">
           <div className="absolute inset-0 opacity-85">
             <Scene3DStage
@@ -154,19 +179,30 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
 
           <div className="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
             <div className="max-w-xl">
-              <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-cyan-500/10 px-3 py-1 text-[11px] font-bold text-cyan-300 tracking-wide mb-3">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>场景 1 · 双物听觉反应与换手专注训练</span>
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-400/35 bg-cyan-500/10 px-3 py-1 text-[11px] font-bold text-cyan-300 tracking-wide">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>场景 1 · 双物听觉反应与换手反转</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleApplyAdaptive}
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 transition cursor-pointer"
+                  title="点击应用当前自适应等级推荐参数"
+                >
+                  <Zap className="w-3 h-3" />
+                  <span>智能等级 {adaptiveSuggestion.label} · 一键同步</span>
+                </button>
               </div>
               <h2 className="text-2xl lg:text-3xl font-extrabold text-white tracking-tight">
-                握紧双手物品，听声即刻反应
+                握紧双手物品，听声毫秒级应答
               </h2>
               <p className="text-sm text-slate-300/85 mt-2 leading-relaxed">
-                输入你左右手拿着的两种物品名称。系统将在设定时间内随机语音播报物品名，并在中途突袭播报
+                随机语音播报左右手物品，中途突袭
                 <span className="text-amber-300 font-semibold">「请换手」</span>
-                ，随后提供
+                并提供
                 <span className="text-amber-300 font-semibold"> {settings.swap_countdown_sec} 秒倒计时</span>
-                供你互换双手并重新聚焦。
+                互换双手——真实测算你的神经反应时与<strong>任务切换损耗（Swap Cost）</strong>。
               </p>
             </div>
 
@@ -192,13 +228,82 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
           </div>
         </div>
 
+        {/* Real-Time Feedback & Measurement Mode Selector (P1.2 Core Upgrade) */}
+        <TactileCard className="p-4 sm:p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3.5">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Zap className="w-4 h-4 text-cyan-300" />
+                反应测速与互动模式
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                支持左右反转精准测速、持物免触屏声控敲桌测速，或传统纯语音发令
+              </p>
+            </div>
+            <span className="text-[11px] text-emerald-300 font-semibold">
+              {settings.scene1_feedback_mode === "reversal_pad"
+                ? "桌面支持 F / J 或 ← / → 键极速应答"
+                : settings.scene1_feedback_mode === "voice_tap"
+                  ? "本地音频瞬态峰值检测 · 零录音上传"
+                  : "单向口令发令 · 适合闭眼或球场热身"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {[
+              {
+                key: "reversal_pad" as Scene1FeedbackMode,
+                icon: Hand,
+                title: "双侧反转测速（推荐）",
+                desc: "按对应左/右侧触控垫，换手后左右映射真实反转，精准测出毫秒反应与切换损耗",
+                accent: "border-cyan-400/60 bg-cyan-500/15 text-cyan-200",
+              },
+              {
+                key: "voice_tap" as Scene1FeedbackMode,
+                icon: Mic,
+                title: "声控 / 轻敲桌面测速",
+                desc: "双手握真物免触屏，听到指令用对应物品轻敲桌面或喊声即可记录反应毫秒数",
+                accent: "border-amber-400/60 bg-amber-500/15 text-amber-200",
+              },
+              {
+                key: "voice_only" as Scene1FeedbackMode,
+                icon: Volume2,
+                title: "纯语音自由发令",
+                desc: "不强制屏幕点击，纯粹跟随语音口令与 5 秒换手倒计时完成线下实体抓握动作",
+                accent: "border-indigo-400/60 bg-indigo-500/15 text-indigo-200",
+              },
+            ].map((m) => {
+              const Icon = m.icon;
+              const active = settings.scene1_feedback_mode === m.key;
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => onUpdateSettings({ scene1_feedback_mode: m.key })}
+                  className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
+                    active
+                      ? m.accent
+                      : "border-slate-800/90 bg-slate-950/60 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-white">
+                    <Icon className="w-4 h-4 shrink-0 text-cyan-300" />
+                    <span>{m.title}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">{m.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+        </TactileCard>
+
         {/* Section 1: Dual Hand Items Card */}
         <TactileCard className="p-4 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
               <h3 className="text-base font-bold text-white">手持物品设定</h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                自由输入任意两种物品，或直接点击下方常用组合一键填充
+                自由输入任意两种物品，默认预设词已内置高清零延迟离线语音包
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -208,7 +313,9 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
                 disabled={testingVoice || !itemsValid}
                 className="ui-chip text-cyan-200 border-cyan-500/30"
               >
-                <Volume2 className={`w-3.5 h-3.5 ${testingVoice ? "animate-pulse text-cyan-300" : ""}`} />
+                <Volume2
+                  className={`w-3.5 h-3.5 ${testingVoice ? "animate-pulse text-cyan-300" : ""}`}
+                />
                 <span>{testingVoice ? "播报中..." : "语音试听"}</span>
               </button>
               <button
@@ -224,7 +331,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-4">
-            {/* Left Hand Item A */}
             <div>
               <label className="flex items-center justify-between text-xs font-semibold text-cyan-300 mb-2">
                 <span className="flex items-center gap-1.5">
@@ -247,7 +353,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               </div>
             </div>
 
-            {/* Quick Swap Button */}
             <div className="flex justify-center md:pt-6">
               <button
                 type="button"
@@ -259,7 +364,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               </button>
             </div>
 
-            {/* Right Hand Item B */}
             <div>
               <label className="flex items-center justify-between text-xs font-semibold text-orange-300 mb-2">
                 <span className="flex items-center gap-1.5">
@@ -289,7 +393,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
             </div>
           )}
 
-          {/* Save Preset Inline Form */}
           {showSavePreset && (
             <form
               onSubmit={handleSavePreset}
@@ -310,10 +413,9 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
             </form>
           )}
 
-          {/* Preset Quick Chips */}
           <div className="mt-4 pt-4 border-t border-slate-800/70">
             <div className="text-[11px] text-slate-500 font-semibold uppercase tracking-wider mb-2.5">
-              常用物品组合（本地 SQLite 同步）
+              常用物品组合（本地持久化同步）
             </div>
             <div className="flex flex-wrap gap-2">
               {presets.map((preset) => {
@@ -335,7 +437,7 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
                         title="删除自定义预设"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onDeletePreset(preset.id);
+                          void onDeletePreset(preset.id);
                         }}
                         className="ml-1 text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
                       >
@@ -351,7 +453,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
 
         {/* Section 2: Duration, Pace & Hand-Swap Configuration */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
-          {/* Duration & Hand-Swap Rules */}
           <TactileCard className="p-4 sm:p-6 space-y-5">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-cyan-500/15 text-cyan-300 flex items-center justify-center">
@@ -363,7 +464,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               </div>
             </div>
 
-            {/* Duration presets */}
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-300 font-medium">训练总时长</span>
@@ -410,7 +510,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               </div>
             </div>
 
-            {/* Hand-swap count & countdown */}
             <div className="pt-4 border-t border-slate-800/70 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5">
                 <div className="flex items-center justify-between text-xs mb-2.5">
@@ -456,7 +555,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
             </div>
           </TactileCard>
 
-          {/* Pace, Audio & Immersion Settings */}
           <TactileCard className="p-4 sm:p-6 space-y-5">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-300 flex items-center justify-center">
@@ -468,7 +566,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               </div>
             </div>
 
-            {/* Pace Presets */}
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-300 font-medium">播报间隔节奏</span>
@@ -547,8 +644,13 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               </div>
             </div>
 
-            {/* Feature Toggles */}
             <div className="pt-4 border-t border-slate-800/70 space-y-3.5">
+              <GlowToggle
+                checked={settings.adaptive_enabled}
+                onChange={(v) => onUpdateSettings({ adaptive_enabled: v })}
+                label="智能心流自适应升降阶"
+                description="准确率 ≥92% 自动晋升等级，低于 68% 自动平滑减压"
+              />
               <GlowToggle
                 checked={settings.blind_mode}
                 onChange={(v) => onUpdateSettings({ blind_mode: v })}
@@ -569,7 +671,6 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               />
             </div>
 
-            {/* Collapsible Voice Settings */}
             <div className="pt-3 border-t border-slate-800/70">
               <button
                 type="button"
@@ -578,7 +679,7 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <Sliders className="w-3.5 h-3.5" />
-                  语音播报参数（离线可用 · 语速 {settings.speech_rate.toFixed(2)}x）
+                  语音播报参数（内置离线词包 · 语速 {settings.speech_rate.toFixed(2)}x）
                 </span>
                 <span className="text-[11px] text-slate-500">
                   {showAdvancedVoice ? "收起" : "展开调节"}
@@ -618,7 +719,9 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
                         max={1.0}
                         step={0.05}
                         value={settings.speech_volume}
-                        onChange={(e) => onUpdateSettings({ speech_volume: Number(e.target.value) })}
+                        onChange={(e) =>
+                          onUpdateSettings({ speech_volume: Number(e.target.value) })
+                        }
                         className="np-slider w-full"
                       />
                     </div>
@@ -634,11 +737,11 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
                         }
                         className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-400"
                       >
-                        <option value="auto">智能离线（推荐，自动选优）</option>
+                        <option value="auto">智能离线（推荐，内置高清包 + 系统引擎）</option>
                         <option value="webspeech">系统浏览器语音 (WebSpeech)</option>
                         <option value="native" disabled={!health?.native_tts_available}>
-                          Python 离线 WAV 合成引擎{" "}
-                          {health?.native_tts_available ? "(已就绪)" : "(当前系统不可用)"}
+                          系统原生离线语音引擎{" "}
+                          {health?.native_tts_available ? "(已就绪)" : "(当前环境使用内置词包)"}
                         </option>
                       </select>
                     </div>
@@ -666,15 +769,16 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
           </TactileCard>
         </div>
 
-        {/* Bottom quick tips */}
         <div className="flex flex-wrap items-center justify-center gap-6 text-xs text-slate-500 pt-1">
           <span className="inline-flex items-center gap-1.5">
             <EyeOff className="w-3.5 h-3.5 text-slate-400" />
-            训练中按 <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">Space</kbd> 随时暂停/继续
+            训练中按{" "}
+            <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">Space</kbd>{" "}
+            随时暂停/继续
           </span>
           <span className="inline-flex items-center gap-1.5">
             <Box className="w-3.5 h-3.5 text-slate-400" />
-            所有配置与记录均自动保存在本地，完全离线可用
+            所有配置与成长档案均保存在本地持久库，断网全功能可用
           </span>
         </div>
       </div>

@@ -91,6 +91,12 @@ export const Mot3DCanvas: React.FC<Mot3DCanvasProps> = ({
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglFailed(true);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost);
+
     const scene = new THREE.Scene();
     const aspect = width / height;
     const camera = new THREE.PerspectiveCamera(44, aspect, 0.1, 100);
@@ -424,6 +430,7 @@ export const Mot3DCanvas: React.FC<Mot3DCanvasProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.dispose();
@@ -442,11 +449,159 @@ export const Mot3DCanvas: React.FC<Mot3DCanvasProps> = ({
 
   if (webglFailed) {
     return (
-      <div className="w-full h-full flex items-center justify-center text-sm text-rose-300 bg-slate-950 rounded-3xl border border-rose-500/30">
-        当前环境未启用 WebGL 3D 硬件加速，请检查显卡设置后重试。
-      </div>
+      <Mot2DFallbackCanvas
+        roundKey={roundKey}
+        ballCount={ballCount}
+        targetIndices={targetIndices}
+        phase={phase}
+        speedScale={speedScale}
+        selectedIndices={selectedIndices}
+        onToggleSelect={onToggleSelect}
+      />
     );
   }
 
   return <div ref={containerRef} className="w-full h-full relative touch-none" />;
+};
+
+/**
+ * Lightweight 2D Canvas MOT fallback when WebGL is disabled or loses GPU context on low-end devices.
+ */
+const Mot2DFallbackCanvas: React.FC<Omit<Mot3DCanvasProps, "enableOrbit">> = ({
+  roundKey,
+  ballCount,
+  targetIndices,
+  phase,
+  speedScale,
+  selectedIndices,
+  onToggleSelect,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef({
+    phase,
+    targets: new Set(targetIndices),
+    selected: new Set(selectedIndices),
+    speedScale,
+    onToggleSelect,
+  });
+
+  useEffect(() => {
+    stateRef.current = {
+      phase,
+      targets: new Set(targetIndices),
+      selected: new Set(selectedIndices),
+      speedScale,
+      onToggleSelect,
+    };
+  }, [phase, targetIndices, selectedIndices, speedScale, onToggleSelect]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const r = 22;
+    const balls = Array.from({ length: ballCount }, (_, i) => {
+      const angle = (i / ballCount) * Math.PI * 2;
+      return {
+        x: 180 + Math.cos(angle) * 90,
+        y: 160 + Math.sin(angle) * 70,
+        vx: Math.cos(angle + 0.7) * 145,
+        vy: Math.sin(angle + 0.7) * 145,
+      };
+    });
+
+    const syncSize = () => {
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(300, Math.floor(rect.width));
+      canvas.height = Math.max(240, Math.floor(rect.height));
+    };
+    syncSize();
+    window.addEventListener("resize", syncSize);
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (stateRef.current.phase !== "recall") return;
+      const rect = canvas.getBoundingClientRect();
+      const px = ev.clientX - rect.left;
+      const py = ev.clientY - rect.top;
+      let hit = -1;
+      let best = (r * 1.65) ** 2;
+      balls.forEach((b, idx) => {
+        const d2 = (b.x - px) ** 2 + (b.y - py) ** 2;
+        if (d2 <= best) {
+          best = d2;
+          hit = idx;
+        }
+      });
+      if (hit >= 0) stateRef.current.onToggleSelect(hit);
+    };
+    canvas.addEventListener("pointerdown", onPointerDown);
+
+    let last = performance.now();
+    let raf = 0;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      const dt = Math.min(0.04, (now - last) / 1000);
+      last = now;
+      const st = stateRef.current;
+      const w = canvas.width;
+      const h = canvas.height;
+
+      if (st.phase === "tracking") {
+        for (const b of balls) {
+          b.x += b.vx * st.speedScale * dt;
+          b.y += b.vy * st.speedScale * dt;
+          if (b.x < r + 12) {
+            b.x = r + 12;
+            b.vx = Math.abs(b.vx);
+          } else if (b.x > w - r - 12) {
+            b.x = w - r - 12;
+            b.vx = -Math.abs(b.vx);
+          }
+          if (b.y < r + 12) {
+            b.y = r + 12;
+            b.vy = Math.abs(b.vy);
+          } else if (b.y > h - r - 12) {
+            b.y = h - r - 12;
+            b.vy = -Math.abs(b.vy);
+          }
+        }
+      }
+
+      ctx.clearRect(0, 0, w, h);
+      balls.forEach((b, idx) => {
+        const isTarget = st.targets.has(idx);
+        const isSel = st.selected.has(idx);
+        let fill = "#38bdf8";
+        if (st.phase === "highlight" && isTarget) fill = "#fbbf24";
+        else if (st.phase === "recall" && isSel) fill = "#22d3ee";
+        else if (st.phase === "reveal") {
+          if (isTarget && isSel) fill = "#10b981";
+          else if (isTarget) fill = "#fbbf24";
+          else if (isSel) fill = "#f43f5e";
+          else fill = "#475569";
+        }
+
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        if (isSel || (st.phase === "highlight" && isTarget)) {
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "#ffffff";
+          ctx.stroke();
+        }
+      });
+    };
+    raf = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", syncSize);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [roundKey, ballCount]);
+
+  return <canvas ref={canvasRef} className="w-full h-full block touch-none" />;
 };

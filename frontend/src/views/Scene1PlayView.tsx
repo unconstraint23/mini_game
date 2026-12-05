@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  CheckCircle2,
   EyeOff,
+  Mic,
   Pause,
   Play,
   Square,
   Volume2,
   VolumeX,
+  XCircle,
 } from "lucide-react";
 import type {
   CueEvent,
@@ -15,19 +18,28 @@ import type {
   SessionPayload,
   UserSettings,
 } from "../types/game";
-import { Scene3DStage, type ActiveCueSignal } from "../components/Scene3DStage";
 import { CountdownOverlay } from "../components/CountdownOverlay";
+import { Scene3DStage, type ActiveCueSignal } from "../components/Scene3DStage";
 import { PushButton } from "../components/uiverse/UiverseControls";
-import { speechManager } from "../services/speech";
-import { soundFx } from "../services/soundFx";
 import { nativeBridge } from "../services/native";
+import { soundFx } from "../services/soundFx";
+import { speechManager } from "../services/speech";
 
 interface Scene1PlayViewProps {
   plan: Scene1Plan;
   settings: UserSettings;
   nativeTtsAvailable: boolean;
+  workoutBanner?: string;
   onFinish: (payload: SessionPayload) => void;
   onCancel: () => void;
+}
+
+interface PendingCueTarget {
+  seq: number;
+  expectedSide: "left" | "right";
+  firedAtPerfMs: number;
+  isPostSwap: boolean;
+  responded: boolean;
 }
 
 function formatClock(sec: number): string {
@@ -37,13 +49,22 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
+function meanRounded(arr: number[]): number {
+  if (arr.length === 0) return 0;
+  return Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
+}
+
 export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
   plan,
   settings,
   nativeTtsAvailable,
+  workoutBanner,
   onFinish,
   onCancel,
 }) => {
+  const feedbackMode = settings.scene1_feedback_mode || "reversal_pad";
+  const isMeasured = feedbackMode === "reversal_pad" || feedbackMode === "voice_tap";
+
   const [phase, setPhase] = useState<PlayPhase>("ready");
   const [readyCount, setReadyCount] = useState(3);
   const [activeElapsedMs, setActiveElapsedMs] = useState(0);
@@ -54,17 +75,23 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
   const [swapSecondsRemaining, setSwapSecondsRemaining] = useState(plan.swap_countdown_sec);
   const [swapProgress, setSwapProgress] = useState(0);
 
-  // Live cue feedback
+  // Live cue & telemetry feedback
   const [activeCue, setActiveCue] = useState<ActiveCueSignal | null>(null);
   const [lastCueLabel, setLastCueLabel] = useState<string>("等待首个指令...");
   const [lastCueKind, setLastCueKind] = useState<"item_a" | "item_b" | null>(null);
   const [recentCues, setRecentCues] = useState<CueEvent[]>([]);
   const [mutedFx, setMutedFx] = useState(!settings.sound_fx_enabled);
 
-  // Live counters
-  const [counts, setCounts] = useState({ total: 0, a: 0, b: 0, swaps: 0 });
+  // Live counters & reaction feedback pill
+  const [counts, setCounts] = useState({ total: 0, a: 0, b: 0, swaps: 0, hits: 0 });
+  const [liveRtBadge, setLiveRtBadge] = useState<{
+    ok: boolean;
+    text: string;
+    key: number;
+  } | null>(null);
+  const [micStatus, setMicStatus] = useState<"idle" | "ready" | "fallback">("idle");
+  const [micLevelPct, setMicLevelPct] = useState(0);
 
-  // Mutable engine refs for drift-free 60fps loop
   const engineRef = useRef({
     phase: "ready" as PlayPhase,
     startedAtIso: new Date().toISOString(),
@@ -79,6 +106,15 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
     itemACount: 0,
     itemBCount: 0,
     swapsCompleted: 0,
+    cuesSinceLastSwap: 0,
+    pendingCue: null as PendingCueTarget | null,
+    hits: 0,
+    wrongSide: 0,
+    misses: 0,
+    allRtMs: [] as number[],
+    steadyRtMs: [] as number[],
+    postSwapRtMs: [] as number[],
+    speechGateUntilPerf: 0,
     finished: false,
     mutedFx: !settings.sound_fx_enabled,
     unmounted: false,
@@ -99,6 +135,50 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
     [settings, nativeTtsAvailable]
   );
 
+  const recordResponse = useCallback(
+    (side: "left" | "right" | "any") => {
+      const eng = engineRef.current;
+      if (eng.phase !== "playing" || !isMeasured) return;
+      const pending = eng.pendingCue;
+      if (!pending || pending.responded) return;
+
+      const now = performance.now();
+      const rtMs = Math.max(95, Math.min(3500, Math.round(now - pending.firedAtPerfMs)));
+      pending.responded = true;
+
+      const isCorrect = side === "any" || side === pending.expectedSide;
+      if (isCorrect) {
+        eng.hits += 1;
+        eng.allRtMs.push(rtMs);
+        if (pending.isPostSwap) {
+          eng.postSwapRtMs.push(rtMs);
+        } else {
+          eng.steadyRtMs.push(rtMs);
+        }
+        setCounts((prev) => ({ ...prev, hits: eng.hits }));
+        setLiveRtBadge({
+          ok: true,
+          text: `${rtMs} ms${pending.isPostSwap ? " · 换手适应!" : ""}`,
+          key: pending.seq,
+        });
+        if (!eng.mutedFx) {
+          soundFx.playCountdownTick(1, 0.25);
+        }
+        void nativeBridge.hapticLight();
+      } else {
+        eng.wrongSide += 1;
+        const rightHandHint = pending.expectedSide === "left" ? "应在左手侧" : "应在右手侧";
+        setLiveRtBadge({
+          ok: false,
+          text: `左右反了（${rightHandHint}）`,
+          key: pending.seq,
+        });
+        void nativeBridge.hapticWarning();
+      }
+    },
+    [isMeasured]
+  );
+
   const finalizeSession = useCallback(
     (completed: boolean) => {
       const eng = engineRef.current;
@@ -107,12 +187,47 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
       eng.phase = "completed";
       setPhase("completed");
 
+      if (isMeasured && eng.pendingCue && !eng.pendingCue.responded) {
+        eng.misses += 1;
+      }
+
       speechManager.stop();
       if (completed) {
         if (!eng.mutedFx) {
           soundFx.playSessionComplete(0.5);
         }
         void speechManager.speak("训练完成，干得漂亮", speakOptions());
+      }
+
+      let focusOverride: number | undefined;
+      const extraMetrics: Record<string, number | string | boolean> = {
+        feedback_mode: feedbackMode,
+      };
+
+      if (isMeasured && eng.totalCues > 0) {
+        const accuracyPct = Math.round((eng.hits / eng.totalCues) * 100);
+        const avgRt = meanRounded(eng.allRtMs);
+        const steadyMean = meanRounded(eng.steadyRtMs);
+        const postSwapMean = meanRounded(eng.postSwapRtMs);
+        const swapCostMs =
+          eng.postSwapRtMs.length > 0 && eng.steadyRtMs.length > 0
+            ? Math.max(-150, postSwapMean - steadyMean)
+            : 0;
+
+        const speedBonus =
+          avgRt > 0 ? Math.max(0, Math.min(25, Math.round((950 - avgRt) / 26))) : 0;
+        const completionBonus = completed ? 10 : 0;
+        focusOverride = Math.min(
+          100,
+          Math.max(12, Math.round(accuracyPct * 0.65 + speedBonus + completionBonus))
+        );
+
+        extraMetrics.accuracy_pct = accuracyPct;
+        extraMetrics.avg_reaction_ms = avgRt;
+        extraMetrics.swap_cost_ms = swapCostMs;
+        extraMetrics.hits = eng.hits;
+        extraMetrics.wrong_side = eng.wrongSide;
+        extraMetrics.misses = eng.misses;
       }
 
       const payload: SessionPayload = {
@@ -133,13 +248,15 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         max_interval_ms: settings.max_interval_ms,
         blind_mode: settings.blind_mode,
         completed,
+        focus_score_override: focusOverride,
+        extra_metrics: extraMetrics,
         started_at: eng.startedAtIso,
         ended_at: new Date().toISOString(),
       };
 
       onFinish(payload);
     },
-    [onFinish, plan, settings, speakOptions]
+    [feedbackMode, isMeasured, onFinish, plan, settings, speakOptions]
   );
 
   const togglePause = useCallback(() => {
@@ -165,20 +282,127 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
     }
   }, [finalizeSession, onCancel]);
 
-  // Keyboard shortcuts: Space (Pause/Resume), Escape (Stop)
+  // Keyboard shortcuts: Space (Pause/Resume), Escape (Stop), F/Left & J/Right (Reversal Pad)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (e.code === "Space") {
         e.preventDefault();
         togglePause();
       } else if (e.code === "Escape") {
         e.preventDefault();
         handleAbort();
+      } else if (feedbackMode === "reversal_pad") {
+        if (e.code === "KeyF" || e.code === "ArrowLeft") {
+          e.preventDefault();
+          recordResponse("left");
+        } else if (e.code === "KeyJ" || e.code === "ArrowRight") {
+          e.preventDefault();
+          recordResponse("right");
+        }
+      } else if (feedbackMode === "voice_tap" && e.code === "Enter") {
+        e.preventDefault();
+        recordResponse("any");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [togglePause, handleAbort]);
+  }, [feedbackMode, togglePause, handleAbort, recordResponse]);
+
+  // Optional Microphone Transient Detector for "voice_tap" mode (100% local memory analysis)
+  useEffect(() => {
+    if (feedbackMode !== "voice_tap") return;
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setMicStatus("fallback");
+      return;
+    }
+
+    let stopped = false;
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let raf = 0;
+
+    navigator.mediaDevices
+      .getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      })
+      .then((mediaStream) => {
+        if (stopped) {
+          mediaStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        stream = mediaStream;
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctx) {
+          setMicStatus("fallback");
+          return;
+        }
+        audioCtx = new Ctx();
+        const source = audioCtx.createMediaStreamSource(mediaStream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const buf = new Uint8Array(analyser.fftSize);
+
+        let noiseFloor = 0.025;
+        let calSamples = 0;
+        let lastTriggerPerf = 0;
+        setMicStatus("ready");
+
+        const loop = () => {
+          if (stopped) return;
+          raf = requestAnimationFrame(loop);
+          analyser.getByteTimeDomainData(buf);
+          let sumSq = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const norm = (buf[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / buf.length);
+          setMicLevelPct(Math.min(100, Math.round(rms * 260)));
+
+          const now = performance.now();
+          const eng = engineRef.current;
+
+          if (eng.phase === "ready" && calSamples < 60) {
+            noiseFloor = noiseFloor * 0.9 + rms * 0.1;
+            calSamples += 1;
+            return;
+          }
+
+          if (
+            eng.phase === "playing" &&
+            eng.pendingCue &&
+            !eng.pendingCue.responded &&
+            now > eng.speechGateUntilPerf &&
+            now - lastTriggerPerf > 340
+          ) {
+            const threshold = Math.max(0.085, noiseFloor * 3.4);
+            if (rms >= threshold) {
+              lastTriggerPerf = now;
+              recordResponse("any");
+            }
+          }
+        };
+        raf = requestAnimationFrame(loop);
+      })
+      .catch(() => {
+        setMicStatus("fallback");
+      });
+
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      stream?.getTracks().forEach((t) => t.stop());
+      void audioCtx?.close().catch(() => {});
+    };
+  }, [feedbackMode, recordResponse]);
 
   // Initial quick 3-2-1 prep sequence
   useEffect(() => {
@@ -222,6 +446,10 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
 
     const triggerHandSwap = (ev: CueEvent) => {
       const eng = engineRef.current;
+      if (isMeasured && eng.pendingCue && !eng.pendingCue.responded) {
+        eng.misses += 1;
+        eng.pendingCue = null;
+      }
       eng.phase = "swapping";
       eng.swapWaitingSpeech = true;
       eng.swapTotalMs = Math.max(3, ev.countdown_sec || plan.swap_countdown_sec) * 1000;
@@ -238,7 +466,6 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
       }
       void nativeBridge.hapticWarning();
 
-      // Faithfully speak "请换手" FIRST, then immediately start the exact 5-second countdown!
       const safetyRelease = setTimeout(() => {
         if (!eng.unmounted && eng.phase === "swapping" && eng.swapWaitingSpeech) {
           eng.swapWaitingSpeech = false;
@@ -267,7 +494,6 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         eng.activeElapsedMs += dt;
         setActiveElapsedMs(eng.activeElapsedMs);
 
-        // Fire scheduled events whose active timestamp has been reached
         while (
           eng.nextEventIdx < plan.events.length &&
           eng.activeElapsedMs >= plan.events[eng.nextEventIdx].at_ms
@@ -277,10 +503,13 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
 
           if (ev.kind === "hand_swap") {
             triggerHandSwap(ev);
-            return; // Pause active clock immediately for swap countdown
+            return;
           }
 
-          // Item A or Item B voice cue
+          if (isMeasured && eng.pendingCue && !eng.pendingCue.responded) {
+            eng.misses += 1;
+          }
+
           eng.totalCues += 1;
           if (ev.kind === "item_a") {
             eng.itemACount += 1;
@@ -288,11 +517,28 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
             eng.itemBCount += 1;
           }
 
+          const isItemInLeftHand =
+            (ev.kind === "item_a" && !eng.isSwapped) ||
+            (ev.kind === "item_b" && eng.isSwapped);
+          const expectedSide: "left" | "right" = isItemInLeftHand ? "left" : "right";
+
+          eng.pendingCue = {
+            seq: ev.seq,
+            expectedSide,
+            firedAtPerfMs: performance.now(),
+            isPostSwap: eng.swapsCompleted > 0 && eng.cuesSinceLastSwap < 3,
+            responded: false,
+          };
+          eng.cuesSinceLastSwap += 1;
+          // Gate speaker acoustic bleed for 360ms in voice_tap mode
+          eng.speechGateUntilPerf = performance.now() + 360;
+
           setCounts({
             total: eng.totalCues,
             a: eng.itemACount,
             b: eng.itemBCount,
             swaps: eng.swapsCompleted,
+            hits: eng.hits,
           });
           setActiveCue({ seq: ev.seq, kind: ev.kind });
           setLastCueLabel(ev.label);
@@ -300,10 +546,6 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
           setRecentCues((prev) => [ev, ...prev].slice(0, 8));
 
           if (!eng.mutedFx) {
-            // Stereo pan aligns with which hand currently holds the announced object!
-            const isItemInLeftHand =
-              (ev.kind === "item_a" && !eng.isSwapped) ||
-              (ev.kind === "item_b" && eng.isSwapped);
             const pan = settings.blind_mode ? 0 : isItemInLeftHand ? -0.55 : 0.55;
             soundFx.playCuePing(ev.kind, pan, 0.3);
           }
@@ -326,7 +568,6 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         setSwapProgress(progress);
         setSwapSecondsRemaining(Math.max(1, remainingSec));
 
-        // Announce each countdown integer 5, 4, 3, 2, 1 once
         if (remainingSec >= 1 && remainingSec !== eng.lastSpokenCountdown) {
           eng.lastSpokenCountdown = remainingSec;
           if (!eng.mutedFx) {
@@ -339,9 +580,10 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         }
 
         if (eng.swapElapsedMs >= eng.swapTotalMs) {
-          // Hand swap finished! Flip tracked hands and resume active training!
           eng.isSwapped = !eng.isSwapped;
           eng.swapsCompleted += 1;
+          eng.cuesSinceLastSwap = 0;
+          eng.pendingCue = null;
           eng.phase = "playing";
 
           setIsSwapped(eng.isSwapped);
@@ -350,6 +592,7 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
             a: eng.itemACount,
             b: eng.itemBCount,
             swaps: eng.swapsCompleted,
+            hits: eng.hits,
           });
           setPhase("playing");
           setSwapProgress(0);
@@ -358,14 +601,14 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
             soundFx.playResumeChime(0.5);
           }
           void nativeBridge.hapticSuccess();
-          void speechManager.speak("继续", speakOptions());
+          void speechManager.speak("开始", speakOptions());
         }
       }
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [plan, settings, speakOptions, finalizeSession]);
+  }, [isMeasured, plan, settings, speakOptions, finalizeSession]);
 
   const remainingSec = Math.max(0, plan.duration_sec - activeElapsedMs / 1000);
   const overallProgressPct = Math.min(100, (activeElapsedMs / (plan.duration_sec * 1000)) * 100);
@@ -398,14 +641,18 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         />
       </div>
 
-      {/* Subtle vignette for contrast */}
       <div className="absolute inset-0 z-0 bg-[radial-gradient(circle_at_center,transparent_30%,rgba(5,8,16,0.82)_100%)] pointer-events-none" />
 
       {/* Top HUD Bar */}
       <header className="relative z-20 safe-top px-3.5 sm:px-6 pb-2 sm:pb-3">
         <div className="mx-auto max-w-5xl rounded-2xl border border-slate-800/80 bg-slate-950/75 backdrop-blur-xl px-3.5 sm:px-5 py-3 shadow-xl">
+          {workoutBanner && (
+            <div className="mb-2 text-[11px] font-bold text-amber-300 flex items-center justify-between border-b border-slate-800/80 pb-1.5">
+              <span>🔥 {workoutBanner}</span>
+              <span className="text-slate-400">保持专注 · 自动衔接下一节</span>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
-            {/* Timer & Status */}
             <div className="flex items-center gap-3 sm:gap-4">
               <div className="flex items-center gap-2">
                 <span
@@ -426,9 +673,17 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
 
               <div className="flex items-center gap-2.5 sm:gap-4 text-[11px] sm:text-xs text-slate-400">
                 <div>
-                  播报{" "}
+                  指令{" "}
                   <span className="text-cyan-300 font-bold tabular-nums">{counts.total}</span>
                 </div>
+                {isMeasured && (
+                  <div>
+                    命中{" "}
+                    <span className="text-emerald-300 font-bold tabular-nums">
+                      {counts.hits}/{counts.total}
+                    </span>
+                  </div>
+                )}
                 <div>
                   换手{" "}
                   <span className="text-amber-300 font-bold tabular-nums">
@@ -438,13 +693,12 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
                 {settings.blind_mode && (
                   <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-indigo-500/20 border border-indigo-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-200">
                     <EyeOff className="w-3 h-3" />
-                    纯盲听模式
+                    纯盲听
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Controls */}
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
@@ -478,7 +732,6 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
             </div>
           </div>
 
-          {/* Slim glowing progress bar */}
           <div className="mt-3 h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden">
             <div
               className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-sky-400 to-amber-400 shadow-[0_0_12px_rgba(34,211,238,0.65)] transition-[width] duration-150"
@@ -488,22 +741,21 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         </div>
       </header>
 
-      {/* Center Stage Live Visual Cue & Hand Position Indicators */}
+      {/* Center Stage Live Visual Cue & Interactive Reversal Pads */}
       <main className="relative z-10 flex-1 flex flex-col items-center justify-between px-4 sm:px-6 py-3 sm:py-4 safe-bottom">
-        {/* Center Current Cue Readout */}
         <div className="mt-1 sm:mt-2 flex flex-col items-center text-center">
           {settings.blind_mode ? (
-            <div className="flex flex-col items-center mt-8">
-              <div className="w-24 h-24 rounded-full border-2 border-cyan-400/35 bg-cyan-500/10 flex items-center justify-center ui-ambient-breathe shadow-[0_0_45px_rgba(34,211,238,0.25)]">
-                <EyeOff className="w-9 h-9 text-cyan-300/90" />
+            <div className="flex flex-col items-center mt-6">
+              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full border-2 border-cyan-400/35 bg-cyan-500/10 flex items-center justify-center ui-ambient-breathe shadow-[0_0_45px_rgba(34,211,238,0.25)]">
+                <EyeOff className="w-8 h-8 sm:w-9 sm:h-9 text-cyan-300/90" />
               </div>
-              <div className="mt-4 text-lg font-bold text-slate-200">纯听觉专注进行中</div>
+              <div className="mt-3 text-lg font-bold text-slate-200">纯听觉专注进行中</div>
               <div className="text-xs text-slate-400 mt-1">
-                请闭眼或保持平视，专注聆听语音指令与换手倒计时
+                聆听语音指令并{feedbackMode === "reversal_pad" ? "点击下方左/右侧应答垫" : "执行动作"}
               </div>
             </div>
           ) : (
-            <div className="min-h-[92px] sm:min-h-[112px] flex flex-col items-center justify-center">
+            <div className="min-h-[88px] sm:min-h-[108px] flex flex-col items-center justify-center">
               <span className="text-[11px] uppercase tracking-[0.22em] text-slate-400 font-semibold mb-1.5">
                 当前语音指令
               </span>
@@ -521,59 +773,131 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
               </div>
             </div>
           )}
+
+          {/* Live Reaction Time / Swap Cost Feedback Pill */}
+          {isMeasured && liveRtBadge && (
+            <div
+              key={liveRtBadge.key}
+              className={`mt-2 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-extrabold border ui-cue-pop ${
+                liveRtBadge.ok
+                  ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
+                  : "bg-rose-500/20 border-rose-400/50 text-rose-200"
+              }`}
+            >
+              {liveRtBadge.ok ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <XCircle className="w-3.5 h-3.5" />
+              )}
+              <span>{liveRtBadge.text}</span>
+            </div>
+          )}
         </div>
 
-        {/* Bottom Left/Right Hand Real-Time Holding Cards + Recent Cue Ribbon */}
-        <div className="w-full max-w-4xl space-y-3 sm:space-y-4 pb-2 sm:pb-3">
+        {/* Bottom Interactive Reversal Pads / Voice-Tap Pad / Holding Cards */}
+        <div className="w-full max-w-4xl space-y-3 sm:space-y-3.5 pb-2 sm:pb-3">
+          {feedbackMode === "voice_tap" && (
+            <button
+              type="button"
+              onPointerDown={() => recordResponse("any")}
+              className="w-full rounded-2xl border border-amber-400/45 bg-slate-950/80 backdrop-blur-xl p-3.5 flex items-center justify-between gap-3 active:scale-[0.99] transition cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 text-left">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                  <Mic className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs sm:text-sm font-bold text-white">
+                    {micStatus === "ready"
+                      ? "声控测速已就绪：用对应物品轻敲桌面 / 喊声（也可轻触此条）"
+                      : "未开启麦克风权限：请直接轻触此应答条记录反应速度"}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    左手：{currentLeftItem} · 右手：{currentRightItem}
+                  </div>
+                </div>
+              </div>
+              {micStatus === "ready" && (
+                <div className="w-20 h-2 rounded-full bg-slate-800 overflow-hidden shrink-0">
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-75"
+                    style={{ width: `${micLevelPct}%` }}
+                  />
+                </div>
+              )}
+            </button>
+          )}
+
           <div className="grid grid-cols-2 gap-3 sm:gap-5">
-            {/* Current Left Hand Card */}
-            <div
-              className={`rounded-2xl border px-3.5 py-3 sm:px-5 sm:py-4 backdrop-blur-xl transition-all duration-200 ${
+            {/* Left Hand Card / Tactile Reversal Pad */}
+            <button
+              type="button"
+              disabled={feedbackMode !== "reversal_pad"}
+              onPointerDown={() => {
+                if (feedbackMode === "reversal_pad") recordResponse("left");
+              }}
+              className={`text-left rounded-2xl border px-3.5 py-4 sm:px-5 sm:py-5 backdrop-blur-xl transition-all duration-150 touch-none ${
+                feedbackMode === "reversal_pad"
+                  ? "cursor-pointer active:scale-95 hover:border-cyan-400/70"
+                  : "cursor-default"
+              } ${
                 leftActive
                   ? "border-cyan-400 bg-cyan-500/20 shadow-[0_0_38px_-6px_rgba(34,211,238,0.7)] scale-[1.02]"
-                  : "border-slate-800/80 bg-slate-950/70"
+                  : "border-slate-800/80 bg-slate-950/75"
               }`}
             >
               <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400">
-                <span className="font-semibold">当前左手</span>
+                <span className="font-semibold">
+                  当前左手{feedbackMode === "reversal_pad" ? " · 点击 / 按 F" : ""}
+                </span>
                 {isSwapped && (
                   <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/15 px-1.5 sm:px-2 py-0.5 rounded-full">
                     <ArrowLeftRight className="w-2.5 h-2.5" />
-                    已换
+                    已反转
                   </span>
                 )}
               </div>
-              <div className="mt-1 text-lg sm:text-2xl font-extrabold text-white truncate">
+              <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-white truncate">
                 {currentLeftItem}
               </div>
-            </div>
+            </button>
 
-            {/* Current Right Hand Card */}
-            <div
-              className={`rounded-2xl border px-3.5 py-3 sm:px-5 sm:py-4 backdrop-blur-xl transition-all duration-200 text-right ${
+            {/* Right Hand Card / Tactile Reversal Pad */}
+            <button
+              type="button"
+              disabled={feedbackMode !== "reversal_pad"}
+              onPointerDown={() => {
+                if (feedbackMode === "reversal_pad") recordResponse("right");
+              }}
+              className={`text-right rounded-2xl border px-3.5 py-4 sm:px-5 sm:py-5 backdrop-blur-xl transition-all duration-150 touch-none ${
+                feedbackMode === "reversal_pad"
+                  ? "cursor-pointer active:scale-95 hover:border-orange-400/70"
+                  : "cursor-default"
+              } ${
                 rightActive
                   ? "border-orange-400 bg-orange-500/20 shadow-[0_0_38px_-6px_rgba(249,115,22,0.7)] scale-[1.02]"
-                  : "border-slate-800/80 bg-slate-950/70"
+                  : "border-slate-800/80 bg-slate-950/75"
               }`}
             >
               <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400">
                 {isSwapped ? (
                   <span className="inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/15 px-1.5 sm:px-2 py-0.5 rounded-full">
                     <ArrowLeftRight className="w-2.5 h-2.5" />
-                    已换
+                    已反转
                   </span>
                 ) : (
                   <span />
                 )}
-                <span className="font-semibold">当前右手</span>
+                <span className="font-semibold">
+                  {feedbackMode === "reversal_pad" ? "按 J / 点击 · " : ""}当前右手
+                </span>
               </div>
-              <div className="mt-1 text-lg sm:text-2xl font-extrabold text-white truncate">
+              <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-white truncate">
                 {currentRightItem}
               </div>
-            </div>
+            </button>
           </div>
 
-          {/* Recent cue ribbon (hidden in blind mode) */}
           {!settings.blind_mode && (
             <div className="flex items-center justify-center gap-2 min-h-[28px] overflow-hidden">
               {recentCues.map((ev, idx) => (
@@ -599,7 +923,11 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 backdrop-blur-md">
           <div className="text-center px-8 py-10 rounded-3xl border border-cyan-400/30 bg-slate-900/90 shadow-2xl max-w-md w-[90%]">
             <div className="text-xs font-bold tracking-widest uppercase text-cyan-300 mb-3">
-              准备就绪 · 握好手中物品
+              {feedbackMode === "reversal_pad"
+                ? "准备就绪 · 听口令按对应左/右侧"
+                : feedbackMode === "voice_tap"
+                  ? "正在校准环境底噪 · 握好手中物品"
+                  : "准备就绪 · 握好手中物品"}
             </div>
             <div
               key={readyCount}

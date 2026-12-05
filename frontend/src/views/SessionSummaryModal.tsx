@@ -8,6 +8,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Target,
   Zap,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import { PushButton } from "../components/uiverse/UiverseControls";
 
 interface SessionSummaryModalProps {
   session: TrainingSession | null;
+  adaptiveMessage?: string | null;
   onReplay: () => void;
   onBackToSetup: () => void;
   onViewHistory: () => void;
@@ -23,6 +25,7 @@ interface SessionSummaryModalProps {
 
 export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
   session,
+  adaptiveMessage,
   onReplay,
   onBackToSetup,
   onViewHistory,
@@ -42,9 +45,14 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
   const isScene3 = session.scene_id === "scene_3_mot_3d";
   const isScene4 = session.scene_id === "scene_4_gonogo";
 
+  const scene1Measured =
+    isScene1 && typeof extra.accuracy_pct === "number" && extra.feedback_mode !== "voice_only";
+
   const pctA =
     session.total_cues > 0 ? Math.round((session.item_a_count / session.total_cues) * 100) : 50;
   const pctB = 100 - pctA;
+
+  const swapCost = Number(extra.swap_cost_ms ?? 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-3.5 sm:p-4">
@@ -66,7 +74,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
             {session.completed ? "专注训练圆满完成！" : "已保存本次训练记录"}
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            训练数据已自动写入本地 SQLite 专注档案
+            训练数据已自动写入本地持久专注档案
           </p>
 
           {/* Focus Score Pill */}
@@ -77,32 +85,73 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
             </span>
             <span className="text-xs text-slate-500">/ 100</span>
           </div>
+
+          {adaptiveMessage && (
+            <div className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-bold bg-amber-500/15 border border-amber-400/35 text-amber-200">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{adaptiveMessage}</span>
+            </div>
+          )}
         </div>
 
-        {/* Scene-specific KPI grid */}
+        {/* Scene 1 KPI grid */}
         {isScene1 && (
           <>
-            <div className="grid grid-cols-3 gap-3 mt-6">
-              <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 text-center">
-                <Clock className="w-4 h-4 text-cyan-300 mx-auto mb-1" />
-                <div className="text-lg font-extrabold text-white tabular-nums">{durationLabel}</div>
-                <div className="text-[11px] text-slate-500">有效反应时长</div>
-              </div>
-              <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 text-center">
-                <Zap className="w-4 h-4 text-emerald-300 mx-auto mb-1" />
-                <div className="text-lg font-extrabold text-white tabular-nums">
-                  {session.total_cues} 次
+            {scene1Measured ? (
+              <div className="grid grid-cols-3 gap-2.5 mt-6">
+                <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3 text-center">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-300 mx-auto mb-1" />
+                  <div className="text-lg font-extrabold text-white tabular-nums">
+                    {Number(extra.accuracy_pct ?? 0)}%
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    应答准确率 ({Number(extra.hits ?? 0)}/{session.total_cues})
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-500">随机语音指令</div>
-              </div>
-              <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 text-center">
-                <ArrowLeftRight className="w-4 h-4 text-amber-300 mx-auto mb-1" />
-                <div className="text-lg font-extrabold text-white tabular-nums">
-                  {session.swap_count_completed} 次
+                <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3 text-center">
+                  <Zap className="w-4 h-4 text-cyan-300 mx-auto mb-1" />
+                  <div className="text-lg font-extrabold text-white tabular-nums">
+                    {Number(extra.avg_reaction_ms ?? 0) > 0
+                      ? `${extra.avg_reaction_ms}ms`
+                      : "--"}
+                  </div>
+                  <div className="text-[11px] text-slate-500">平均听觉反应</div>
                 </div>
-                <div className="text-[11px] text-slate-500">完成中途换手</div>
+                <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3 text-center">
+                  <ArrowLeftRight className="w-4 h-4 text-amber-300 mx-auto mb-1" />
+                  <div className="text-lg font-extrabold text-white tabular-nums">
+                    {session.swap_count_completed > 0
+                      ? `${swapCost > 0 ? `+${swapCost}` : swapCost}ms`
+                      : `${durationLabel}`}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {session.swap_count_completed > 0 ? "换手切换损耗" : "有效时长"}
+                  </div>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-3 mt-6">
+                <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 text-center">
+                  <Clock className="w-4 h-4 text-cyan-300 mx-auto mb-1" />
+                  <div className="text-lg font-extrabold text-white tabular-nums">{durationLabel}</div>
+                  <div className="text-[11px] text-slate-500">有效反应时长</div>
+                </div>
+                <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 text-center">
+                  <Zap className="w-4 h-4 text-emerald-300 mx-auto mb-1" />
+                  <div className="text-lg font-extrabold text-white tabular-nums">
+                    {session.total_cues} 次
+                  </div>
+                  <div className="text-[11px] text-slate-500">随机语音指令</div>
+                </div>
+                <div className="rounded-2xl bg-slate-950/75 border border-slate-800/80 p-3.5 text-center">
+                  <ArrowLeftRight className="w-4 h-4 text-amber-300 mx-auto mb-1" />
+                  <div className="text-lg font-extrabold text-white tabular-nums">
+                    {session.swap_count_completed} 次
+                  </div>
+                  <div className="text-[11px] text-slate-500">完成中途换手</div>
+                </div>
+              </div>
+            )}
 
             <div className="mt-5 rounded-2xl bg-slate-950/75 border border-slate-800/80 p-4">
               <div className="flex items-center justify-between text-xs font-semibold mb-2">

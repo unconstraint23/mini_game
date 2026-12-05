@@ -7,6 +7,8 @@ import {
   type GoNoGoEvent,
   type HealthResponse,
   type ItemPreset,
+  type NeuroPulseBackupBundle,
+  type RadarScores,
   type Scene1Plan,
   type Scene2Plan,
   type Scene4Plan,
@@ -14,22 +16,10 @@ import {
   type StatsOverview,
   type StroopTrial,
   type TrainingSession,
+  type UserProfile,
   type UserSettings,
 } from "../types/game";
-
-const KEYS = {
-  settings: "neuropulse_settings_v1",
-  presets: "neuropulse_presets_v1",
-  sessions: "neuropulse_sessions_v1",
-} as const;
-
-const DEFAULT_PRESETS_SEED: Array<[string, string, string]> = [
-  ["经典反应双球", "红球", "蓝球"],
-  ["桌面随手拿", "水杯", "手机"],
-  ["办公专注组", "钢笔", "钥匙"],
-  ["徒手零道具", "左手", "右手"],
-  ["果香辨识组", "苹果", "橙子"],
-];
+import { storageEngine } from "./storageEngine";
 
 const STROOP_COLORS: Array<[ColorKey, string]> = [
   ["red", "红"],
@@ -44,84 +34,148 @@ const STROOP_TEXT: Record<ColorKey, string> = {
   yellow: "黄",
 };
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson<T>(key: string, value: T): void {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-function toLocalDateStr(d: Date): string {
+export function toLocalDateStr(d: Date = new Date()): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 
-function ensurePresets(): ItemPreset[] {
-  const existing = readJson<ItemPreset[] | null>(KEYS.presets, null);
-  if (existing && Array.isArray(existing) && existing.length > 0) {
-    return existing;
-  }
-  const now = new Date().toISOString();
-  const seeded: ItemPreset[] = DEFAULT_PRESETS_SEED.map(([name, item_a, item_b], idx) => ({
-    id: idx + 1,
-    name,
-    item_a,
-    item_b,
-    is_default: true,
-    use_count: 0,
-    created_at: now,
-  }));
-  writeJson(KEYS.presets, seeded);
-  return seeded;
-}
+export function computeRadarScores(
+  sessions: TrainingSession[],
+  profile: UserProfile
+): RadarScores {
+  const recentByScene = (sceneId: string) =>
+    sessions.filter((s) => s.scene_id === sceneId).slice(0, 12);
 
-function readSessions(): TrainingSession[] {
-  return readJson<TrainingSession[]>(KEYS.sessions, []);
+  const avgFocus = (list: TrainingSession[], fallback: number): number => {
+    if (list.length === 0) return fallback;
+    const weighted = list.reduce((sum, s, i) => {
+      const w = i < 4 ? 1.4 : 1.0;
+      return sum + s.focus_score * w;
+    }, 0);
+    const totalW = list.reduce((sum, _, i) => sum + (i < 4 ? 1.4 : 1.0), 0);
+    return Math.min(100, Math.max(25, Math.round(weighted / totalW)));
+  };
+
+  // Baseline anchors from onboarding if user hasn't played every scene yet
+  const baseRtBonus =
+    profile.baseline_rt_ms !== null
+      ? Math.min(82, Math.max(42, Math.round(115 - profile.baseline_rt_ms / 6.5)))
+      : 48;
+  const baseStroop =
+    profile.baseline_stroop_acc !== null
+      ? Math.min(85, Math.max(45, Math.round(profile.baseline_stroop_acc * 0.85)))
+      : 48;
+
+  const auditory_agility = avgFocus(recentByScene("scene_1_dual_object"), baseRtBonus);
+  const impulse_inhibition = avgFocus(recentByScene("scene_2_stroop"), baseStroop);
+  const spatial_tracking = avgFocus(recentByScene("scene_3_mot_3d"), 50);
+  const stop_control = avgFocus(recentByScene("scene_4_gonogo"), baseRtBonus);
+
+  const overall_score = Math.round(
+    (auditory_agility + impulse_inhibition + spatial_tracking + stop_control) / 4
+  );
+
+  const grade: "S" | "A" | "B" | "C" =
+    overall_score >= 88
+      ? "S"
+      : overall_score >= 76
+        ? "A"
+        : overall_score >= 62
+          ? "B"
+          : "C";
+
+  return {
+    auditory_agility,
+    impulse_inhibition,
+    spatial_tracking,
+    stop_control,
+    overall_score,
+    grade,
+  };
 }
 
 export const localStore = {
+  async init(): Promise<void> {
+    await storageEngine.init();
+  },
+
   getHealth(): HealthResponse {
-    const platform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : "web";
+    const isDesktop = typeof window !== "undefined" && Boolean(window.neuropulse?.isDesktop);
+    const platform = isDesktop
+      ? window.neuropulse?.platform || "desktop"
+      : Capacitor.isNativePlatform()
+        ? Capacitor.getPlatform()
+        : "web";
+    const nativeTts = isDesktop
+      ? Boolean(window.neuropulse?.nativeTtsAvailable)
+      : Capacitor.isNativePlatform();
+
     return {
       status: "ok",
-      version: "1.2.0",
+      version: isDesktop ? window.neuropulse?.appVersion || "2.0.0" : "2.0.0",
       platform,
-      native_tts_available: Capacitor.isNativePlatform(),
-      db_path: "local-offline",
+      native_tts_available: nativeTts,
+      db_path: isDesktop ? "electron-atomic-json" : storageEngine.getDriver(),
+      storage_driver: storageEngine.getDriver(),
     };
   },
 
   getSettings(): UserSettings {
-    const saved = readJson<Partial<UserSettings> | null>(KEYS.settings, null);
-    return { ...DEFAULT_SETTINGS, ...(saved || {}) };
+    return { ...storageEngine.getState().settings };
   },
 
   saveSettings(settings: UserSettings): UserSettings {
     const clean: UserSettings = {
+      ...DEFAULT_SETTINGS,
       ...settings,
       item_a: settings.item_a.trim() || DEFAULT_SETTINGS.item_a,
       item_b: settings.item_b.trim() || DEFAULT_SETTINGS.item_b,
       max_interval_ms: Math.max(settings.min_interval_ms + 200, settings.max_interval_ms),
     };
-    writeJson(KEYS.settings, clean);
+    storageEngine.update((draft) => {
+      draft.settings = clean;
+    });
     return clean;
   },
 
+  getProfile(): UserProfile {
+    return JSON.parse(JSON.stringify(storageEngine.getState().profile)) as UserProfile;
+  },
+
+  saveProfile(patch: Partial<UserProfile>): UserProfile {
+    let nextProfile!: UserProfile;
+    storageEngine.update((draft) => {
+      nextProfile = {
+        ...draft.profile,
+        ...patch,
+        adaptive_levels: {
+          ...draft.profile.adaptive_levels,
+          ...(patch.adaptive_levels || {}),
+        },
+        daily_workout_dates: patch.daily_workout_dates
+          ? Array.from(new Set(patch.daily_workout_dates)).sort()
+          : draft.profile.daily_workout_dates,
+        updated_at: new Date().toISOString(),
+      };
+      draft.profile = nextProfile;
+    });
+    return nextProfile;
+  },
+
+  markDailyWorkoutCompleted(dateStr = toLocalDateStr()): UserProfile {
+    const current = this.getProfile();
+    if (current.daily_workout_dates.includes(dateStr)) {
+      return current;
+    }
+    return this.saveProfile({
+      daily_workout_dates: [...current.daily_workout_dates, dateStr],
+    });
+  },
+
   listPresets(): ItemPreset[] {
-    const list = ensurePresets();
+    const list = storageEngine.getState().presets;
     return [...list].sort((a, b) => {
       if (a.is_default !== b.is_default) return a.is_default ? 1 : -1;
       if (a.use_count !== b.use_count) return b.use_count - a.use_count;
@@ -136,42 +190,42 @@ export const localStore = {
     if (!item_a || !item_b) throw new Error("两种物品名称不能为空");
     if (item_a === item_b) throw new Error("两种物品名称不能相同");
 
-    const list = ensurePresets();
-    const nextId = list.reduce((m, p) => Math.max(m, p.id), 0) + 1;
-    const created: ItemPreset = {
-      id: nextId,
-      name: name || `${item_a} / ${item_b}`,
-      item_a,
-      item_b,
-      is_default: false,
-      use_count: 1,
-      created_at: new Date().toISOString(),
-    };
-    writeJson(KEYS.presets, [created, ...list]);
+    let created!: ItemPreset;
+    storageEngine.update((draft) => {
+      const nextId = draft.presets.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+      created = {
+        id: nextId,
+        name: name || `${item_a} / ${item_b}`,
+        item_a,
+        item_b,
+        is_default: false,
+        use_count: 1,
+        created_at: new Date().toISOString(),
+      };
+      draft.presets = [created, ...draft.presets];
+    });
     return created;
   },
 
   markPresetUsed(presetId: number): ItemPreset {
-    const list = ensurePresets();
     let updated: ItemPreset | null = null;
-    const next = list.map((p) => {
-      if (p.id === presetId) {
-        updated = { ...p, use_count: p.use_count + 1 };
-        return updated;
-      }
-      return p;
+    storageEngine.update((draft) => {
+      draft.presets = draft.presets.map((p) => {
+        if (p.id === presetId) {
+          updated = { ...p, use_count: p.use_count + 1 };
+          return updated;
+        }
+        return p;
+      });
     });
     if (!updated) throw new Error("预设不存在");
-    writeJson(KEYS.presets, next);
     return updated;
   },
 
   deletePreset(presetId: number): { deleted: boolean } {
-    const list = ensurePresets();
-    writeJson(
-      KEYS.presets,
-      list.filter((p) => p.id !== presetId)
-    );
+    storageEngine.update((draft) => {
+      draft.presets = draft.presets.filter((p) => p.id !== presetId);
+    });
     return { deleted: true };
   },
 
@@ -388,42 +442,50 @@ export const localStore = {
     if (typeof payload.focus_score_override === "number") {
       focusScore = Math.min(100, Math.max(0, Math.round(payload.focus_score_override)));
     } else {
-      const ratio = Math.min(1, payload.actual_duration_sec / Math.max(1, payload.configured_duration_sec));
+      const ratio = Math.min(
+        1,
+        payload.actual_duration_sec / Math.max(1, payload.configured_duration_sec)
+      );
       const base = Math.round(ratio * 85);
       const bonus = payload.completed ? 10 : 0;
       const blindBonus = payload.blind_mode && payload.completed ? 5 : 0;
       focusScore = Math.min(100, Math.max(10, base + bonus + blindBonus));
     }
 
-    const existing = readSessions();
-    const nextId = existing.reduce((m, s) => Math.max(m, s.id), 0) + 1;
-    const saved: TrainingSession = {
-      ...payload,
-      id: nextId,
-      focus_score: focusScore,
-      extra_metrics: payload.extra_metrics ?? {},
-    };
-    writeJson(KEYS.sessions, [saved, ...existing].slice(0, 500));
+    let saved!: TrainingSession;
+    storageEngine.update((draft) => {
+      const nextId = draft.sessions.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+      const uid =
+        payload.session_uid ||
+        `np_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      saved = {
+        ...payload,
+        id: nextId,
+        session_uid: uid,
+        focus_score: focusScore,
+        extra_metrics: payload.extra_metrics ?? {},
+      };
+      draft.sessions = [saved, ...draft.sessions].slice(0, 800);
+    });
     return saved;
   },
 
-  listSessions(limit = 50, sceneId?: string): TrainingSession[] {
-    const all = readSessions();
+  listSessions(limit = 80, sceneId?: string): TrainingSession[] {
+    const all = storageEngine.getState().sessions;
     const filtered = sceneId ? all.filter((s) => s.scene_id === sceneId) : all;
-    return filtered.slice(0, Math.max(1, Math.min(200, limit)));
+    return filtered.slice(0, Math.max(1, Math.min(300, limit)));
   },
 
   deleteSession(sessionId: number): { deleted: boolean } {
-    const all = readSessions();
-    writeJson(
-      KEYS.sessions,
-      all.filter((s) => s.id !== sessionId)
-    );
+    storageEngine.update((draft) => {
+      draft.sessions = draft.sessions.filter((s) => s.id !== sessionId);
+    });
     return { deleted: true };
   },
 
   getStats(): StatsOverview {
-    const rows = readSessions();
+    const state = storageEngine.getState();
+    const rows = state.sessions;
     const total_sessions = rows.length;
     const completed_sessions = rows.filter((r) => r.completed).length;
     const total_focus_sec = rows.reduce((sum, r) => sum + r.actual_duration_sec, 0);
@@ -478,6 +540,22 @@ export const localStore = {
       today_sessions: todayInfo.sessions,
       today_focus_sec: todayInfo.duration_sec,
       recent_7_days,
+      radar: computeRadarScores(rows, state.profile),
     };
+  },
+
+  exportBackup(): NeuroPulseBackupBundle {
+    const ver =
+      typeof window !== "undefined" && window.neuropulse?.appVersion
+        ? window.neuropulse.appVersion
+        : "2.0.0";
+    return storageEngine.exportBackup(ver);
+  },
+
+  async importBackup(
+    rawInput: string | Partial<NeuroPulseBackupBundle>,
+    mode: "merge" | "replace" = "merge"
+  ): Promise<{ importedSessions: number; totalSessions: number }> {
+    return storageEngine.importBackup(rawInput, mode);
   },
 };

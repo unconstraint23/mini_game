@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { SessionPayload, UserSettings } from "../types/game";
 import { Mot3DCanvas, type MotPhase } from "../components/Mot3DCanvas";
+import { getScene3AdaptiveParams } from "../services/adaptiveDifficulty";
 import { nativeBridge } from "../services/native";
 import { soundFx } from "../services/soundFx";
 import {
@@ -21,6 +22,13 @@ import {
 
 interface Scene3MotViewProps {
   settings: UserSettings;
+  adaptiveLevel?: number;
+  workoutConfig?: {
+    rounds: number;
+    adaptiveLevel: number;
+    banner: string;
+    onAbortWorkout: () => void;
+  };
   onPlayingChange: (playing: boolean) => void;
   onSessionComplete: (payload: SessionPayload) => void;
 }
@@ -47,17 +55,28 @@ function pickRandomTargets(total: number, count: number): number[] {
 
 export const Scene3MotView: React.FC<Scene3MotViewProps> = ({
   settings,
+  adaptiveLevel = 2,
+  workoutConfig,
   onPlayingChange,
   onSessionComplete,
 }) => {
+  const adaptivePreset = getScene3AdaptiveParams(workoutConfig?.adaptiveLevel ?? adaptiveLevel);
   // Setup config
   const [difficulty, setDifficulty] = useState<MotDifficulty>("standard");
-  const [ballCount, setBallCount] = useState(8);
-  const [targetCount, setTargetCount] = useState(3);
-  const [speedScale, setSpeedScale] = useState(1.1);
-  const [totalRounds, setTotalRounds] = useState(5);
-  const [trackSec, setTrackSec] = useState(7);
-  const [enableOrbit, setEnableOrbit] = useState(true);
+  const [ballCount, setBallCount] = useState(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.ballCount : 8
+  );
+  const [targetCount, setTargetCount] = useState(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.targetCount : 3
+  );
+  const [speedScale, setSpeedScale] = useState(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.speedScale : 1.1
+  );
+  const [totalRounds, setTotalRounds] = useState(workoutConfig?.rounds ?? 5);
+  const [trackSec, setTrackSec] = useState(workoutConfig ? 6 : 7);
+  const [enableOrbit, setEnableOrbit] = useState(
+    settings.adaptive_enabled || workoutConfig ? adaptivePreset.enableOrbit : true
+  );
 
   // Runtime state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -107,6 +126,10 @@ export const Scene3MotView: React.FC<Scene3MotViewProps> = ({
       setIsPlaying(false);
 
       const elapsedSec = Math.max(1, Math.round((performance.now() - r.startPerfMs) / 1000));
+      if (!completed && workoutConfig) {
+        workoutConfig.onAbortWorkout();
+        return;
+      }
       if (!completed && r.roundsDone === 0) {
         return;
       }
@@ -156,6 +179,7 @@ export const Scene3MotView: React.FC<Scene3MotViewProps> = ({
       targetCount,
       totalRounds,
       trackSec,
+      workoutConfig,
     ]
   );
 
@@ -191,6 +215,15 @@ export const Scene3MotView: React.FC<Scene3MotViewProps> = ({
     setIsPlaying(true);
     launchRound(1);
   };
+
+  const autoLaunchedRef = useRef(false);
+  useEffect(() => {
+    if (workoutConfig && !autoLaunchedRef.current) {
+      autoLaunchedRef.current = true;
+      handleStart();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workoutConfig]);
 
   // Phase timers for highlight -> tracking -> recall, and reveal -> next round
   useEffect(() => {
