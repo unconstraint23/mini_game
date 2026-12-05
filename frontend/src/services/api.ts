@@ -88,6 +88,7 @@ export const api = {
     max_interval_ms: number;
     swap_count: number;
     swap_countdown_sec: number;
+    locale?: "zh" | "en";
   }): Promise<Scene1Plan> => {
     return localStore.createScene1Plan(payload);
   },
@@ -97,6 +98,7 @@ export const api = {
     mode: "ink" | "mixed";
     conflict_ratio: number;
     trial_count?: number;
+    locale?: "zh" | "en";
   }): Promise<Scene2Plan> => {
     return localStore.createScene2Plan(payload);
   },

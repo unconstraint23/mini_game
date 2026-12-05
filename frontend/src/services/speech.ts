@@ -82,12 +82,24 @@ class SpeechManager {
     return Boolean(BUNDLED_CUE_MAP[text.trim()]);
   }
 
-  public pickBestWebVoice(preferredName?: string): SpeechSynthesisVoice | null {
+  public pickBestWebVoice(preferredName?: string, wantEnglish = false): SpeechSynthesisVoice | null {
     const all = this.getVoices();
     if (all.length === 0) return null;
     if (preferredName) {
       const exact = all.find((v) => v.name === preferredName);
       if (exact) return exact;
+    }
+    if (wantEnglish) {
+      const enOrder = ["Samantha", "Alex", "Google US English", "Aria", "Jenny", "Daniel"];
+      for (const key of enOrder) {
+        const hit = all.find(
+          (v) =>
+            v.lang.toLowerCase().startsWith("en") &&
+            v.name.toLowerCase().includes(key.toLowerCase())
+        );
+        if (hit) return hit;
+      }
+      return all.find((v) => v.lang.toLowerCase().startsWith("en")) || all[0];
     }
     const preferredOrder = [
       "Tingting",
@@ -265,16 +277,23 @@ class SpeechManager {
 
     this.stop();
 
+    const isAsciiEnglish = /^[a-zA-Z0-9\s,!.'-]+$/.test(clean) && /[a-zA-Z]/.test(clean);
+
     // 1. Zero-latency built-in offline Chinese voice pack (<5ms response, works on ROMs without TTS)
-    const bundledUrl = BUNDLED_CUE_MAP[clean];
+    const bundledUrl = !isAsciiEnglish ? BUNDLED_CUE_MAP[clean] : undefined;
     if (bundledUrl && options.engine !== "webspeech" && !options.voiceName) {
       const clipOk = await this.speakViaBundledClip(bundledUrl, options.rate, options.volume);
       if (clipOk) return;
     }
 
-    // 2. Capacitor Native TTS on iOS / Android for custom words
+    // 2. Capacitor Native TTS on iOS / Android for custom or English words
     if (Capacitor.isNativePlatform() && options.engine !== "webspeech") {
-      const mobileOk = await this.speakViaCapacitorNative(clean, options.rate, options.volume);
+      const mobileOk = await this.speakViaCapacitorNative(
+        clean,
+        options.rate,
+        options.volume,
+        isAsciiEnglish ? "en-US" : "zh-CN"
+      );
       if (mobileOk) return;
     }
 
@@ -310,12 +329,13 @@ class SpeechManager {
   private async speakViaCapacitorNative(
     text: string,
     rate: number,
-    volume: number
+    volume: number,
+    lang: "zh-CN" | "en-US" = "zh-CN"
   ): Promise<boolean> {
     try {
       await TextToSpeech.speak({
         text,
-        lang: "zh-CN",
+        lang,
         rate: Math.max(0.6, Math.min(1.8, rate)),
         pitch: 1.0,
         volume: Math.max(0.1, Math.min(1.0, volume)),
@@ -344,11 +364,12 @@ class SpeechManager {
       const guardTimer = setTimeout(() => done(true), Math.max(2400, text.length * 420));
 
       try {
+        const wantEn = /^[a-zA-Z0-9\s,!.'-]+$/.test(text) && /[a-zA-Z]/.test(text);
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = "zh-CN";
+        utterance.lang = wantEn ? "en-US" : "zh-CN";
         utterance.rate = Math.max(0.7, Math.min(1.8, options.rate));
         utterance.volume = Math.max(0.1, Math.min(1.0, options.volume));
-        const voice = this.pickBestWebVoice(options.voiceName);
+        const voice = this.pickBestWebVoice(options.voiceName, wantEn);
         if (voice) {
           utterance.voice = voice;
           utterance.lang = voice.lang;

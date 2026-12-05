@@ -30,12 +30,14 @@ import {
   TactileCard,
 } from "../components/uiverse/UiverseControls";
 import { getScene1AdaptiveParams } from "../services/adaptiveDifficulty";
+import { useI18n } from "../services/i18n";
 import { soundFx } from "../services/soundFx";
 import { speechManager } from "../services/speech";
 
 interface Scene1SetupViewProps {
   settings: UserSettings;
   adaptiveLevel: number;
+  isPro: boolean;
   presets: ItemPreset[];
   health: HealthResponse | null;
   isStarting: boolean;
@@ -44,6 +46,7 @@ interface Scene1SetupViewProps {
   onCreatePreset: (name: string, itemA: string, itemB: string) => Promise<void>;
   onSelectPreset: (preset: ItemPreset) => void;
   onDeletePreset: (presetId: number) => Promise<void>;
+  onOpenPro: () => void;
 }
 
 const DURATION_OPTIONS = [
@@ -73,6 +76,7 @@ function detectPaceKey(minMs: number, maxMs: number): PaceKey {
 export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
   settings,
   adaptiveLevel,
+  isPro,
   presets,
   health,
   isStarting,
@@ -81,7 +85,9 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
   onCreatePreset,
   onSelectPreset,
   onDeletePreset,
+  onOpenPro,
 }) => {
+  const { isEn } = useI18n();
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() => speechManager.getVoices());
   const [testingVoice, setTestingVoice] = useState(false);
   const [showSavePreset, setShowSavePreset] = useState(false);
@@ -119,7 +125,9 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
     if (settings.sound_fx_enabled) {
       soundFx.playCuePing("item_a", -0.4, 0.35);
     }
-    const sample = `${settings.item_a || "红球"}，${settings.item_b || "蓝球"}，请换手`;
+    const sample = isEn
+      ? `${settings.item_a || "Red Ball"}, ${settings.item_b || "Blue Ball"}, Swap hands`
+      : `${settings.item_a || "红球"}，${settings.item_b || "蓝球"}，请换手`;
     try {
       await speechManager.speak(sample, {
         rate: settings.speech_rate,
@@ -143,6 +151,11 @@ export const Scene1SetupView: React.FC<Scene1SetupViewProps> = ({
   const handleSavePreset = async (e: React.FormEvent) => {
     e.preventDefault();
     setPresetError("");
+    const customCount = presets.filter((p) => !p.is_default).length;
+    if (!isPro && customCount >= 3) {
+      onOpenPro();
+      return;
+    }
     const cleanName = presetName.trim() || `${settings.item_a} / ${settings.item_b}`;
     try {
       await onCreatePreset(cleanName, settings.item_a.trim(), settings.item_b.trim());

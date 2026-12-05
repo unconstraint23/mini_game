@@ -9,6 +9,7 @@ import {
   Palette,
   Play,
   RefreshCw,
+  Share2,
   Sparkles,
   Timer,
   Zap,
@@ -28,6 +29,7 @@ import {
   getScene4AdaptiveParams,
 } from "../services/adaptiveDifficulty";
 import { api } from "../services/api";
+import { formatRankLabel, useI18n } from "../services/i18n";
 import { toLocalDateStr } from "../services/localStore";
 import { soundFx } from "../services/soundFx";
 import { speechManager } from "../services/speech";
@@ -46,6 +48,7 @@ interface DailyWorkoutViewProps {
   onMarkWorkoutDone: () => Promise<void>;
   onJumpScene: (view: AppView) => void;
   onOpenRetest: () => void;
+  onShareOverviewPoster: (lastSession?: TrainingSession | null) => void;
 }
 
 type CircuitState = "idle" | "stage" | "breather" | "summary";
@@ -59,7 +62,9 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
   onMarkWorkoutDone,
   onJumpScene,
   onOpenRetest,
+  onShareOverviewPoster,
 }) => {
+  const { locale, isEn } = useI18n();
   const [quickMode, setQuickMode] = useState(false); // false = standard ~5m, true = ~90s express
   const [circuitState, setCircuitState] = useState<CircuitState>("idle");
   const [stageIdx, setStageIdx] = useState(0); // 0..3
@@ -73,8 +78,8 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
   const stagesMeta = [
     {
       idx: 0,
-      title: "双物听觉与换手反转",
-      sub: "听觉切换敏捷",
+      title: isEn ? "Dual-Object Switch & Reversal" : "双物听觉与换手反转",
+      sub: isEn ? "Task Switching" : "听觉切换敏捷",
       durationSec: quickMode ? 22 : 75,
       level: levels.scene_1_dual_object,
       icon: Activity,
@@ -83,8 +88,8 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
     },
     {
       idx: 1,
-      title: "Stroop 色词混合抗扰",
-      sub: "冲突冲动抑制",
+      title: isEn ? "Stroop Color-Word Conflict" : "Stroop 色词混合抗扰",
+      sub: isEn ? "Impulse Inhibition" : "冲突冲动抑制",
       durationSec: quickMode ? 20 : 75,
       level: levels.scene_2_stroop,
       icon: Palette,
@@ -93,8 +98,8 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
     },
     {
       idx: 2,
-      title: "3D 多球空间视觉追踪",
-      sub: "空间工作记忆",
+      title: isEn ? "3D Multi-Object Tracking" : "3D 多球空间视觉追踪",
+      sub: isEn ? "Spatial Memory" : "空间工作记忆",
       durationSec: quickMode ? 30 : 85,
       rounds: quickMode ? 2 : 4,
       level: levels.scene_3_mot_3d,
@@ -104,8 +109,8 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
     },
     {
       idx: 3,
-      title: "听觉 Go / No-Go 急停",
-      sub: "极限急停控制",
+      title: isEn ? "Auditory Go / No-Go Sprint" : "听觉 Go / No-Go 急停",
+      sub: isEn ? "Stop Control" : "极限急停控制",
       durationSec: quickMode ? 20 : 60,
       level: levels.scene_4_gonogo,
       icon: Timer,
@@ -127,13 +132,14 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
         const s1Params = getScene1AdaptiveParams(levels.scene_1_dual_object);
         const dur = quickMode ? 22 : 75;
         const plan = await api.createScene1Plan({
-          item_a: settings.item_a || "红球",
-          item_b: settings.item_b || "蓝球",
+          item_a: settings.item_a || (isEn ? "Red Ball" : "红球"),
+          item_b: settings.item_b || (isEn ? "Blue Ball" : "蓝球"),
           duration_sec: dur,
           min_interval_ms: s1Params.min_interval_ms,
           max_interval_ms: s1Params.max_interval_ms,
           swap_count: quickMode ? 1 : Math.min(2, s1Params.swap_count),
           swap_countdown_sec: Math.min(5, s1Params.swap_countdown_sec),
+          locale,
         });
         await speechManager.prewarm(
           [settings.item_a || "红球", settings.item_b || "蓝球", "开始", "请换手", "3", "2", "1"],
@@ -363,6 +369,14 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
 
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <PushButton
+              variant="amber"
+              onClick={() => onShareOverviewPoster(stageResults[stageResults.length - 1] ?? null)}
+              className="flex-1 justify-center"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>{isEn ? "Share HD Poster" : "生成四维打卡海报"}</span>
+            </PushButton>
+            <PushButton
               variant="cyan"
               onClick={() => {
                 setCircuitState("idle");
@@ -370,10 +384,7 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
               }}
               className="flex-1 justify-center"
             >
-              查看四维能力雷达图
-            </PushButton>
-            <PushButton variant="ghost" onClick={() => setCircuitState("idle")}>
-              返回特训主页
+              {isEn ? "View 4D Radar" : "查看四维雷达图"}
             </PushButton>
           </div>
         </TactileCard>
@@ -407,19 +418,21 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
                   {todayDone ? (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      今日特训已完成打卡
+                      {isEn ? "Today's Workout Checked In" : "今日特训已完成打卡"}
                     </>
                   ) : (
                     <>
                       <Flame className="w-3.5 h-3.5" />
-                      今日 5 分钟四连课表待开启
+                      {isEn ? "5-Min Daily Circuit Ready" : "今日 5 分钟四连课表待开启"}
                     </>
                   )}
                 </span>
 
                 <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-cyan-500/15 border border-cyan-400/35 text-cyan-200">
                   <Sparkles className="w-3.5 h-3.5" />
-                  当前段位：{profile.rank_tier}
+                  {isEn
+                    ? `Rank: ${formatRankLabel(profile.rank_tier, locale)}`
+                    : `当前段位：${profile.rank_tier}`}
                 </span>
 
                 <button
@@ -428,17 +441,28 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-slate-300 hover:text-white bg-slate-900/80 border border-slate-700/80 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  重测基准
+                  {isEn ? "Retest" : "重测基准"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onShareOverviewPoster(null)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] text-emerald-200 hover:text-white bg-emerald-500/15 border border-emerald-400/35 cursor-pointer"
+                >
+                  <Share2 className="w-3 h-3" />
+                  {isEn ? "Share Poster" : "晒战绩卡"}
                 </button>
               </div>
 
               <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                一键串联 4 大认知维度，科学保持心流敏锐度
+                {isEn
+                  ? "5-Minute 4D Cognitive & Reflex Circuit"
+                  : "一键串联 4 大认知维度，科学保持心流敏锐度"}
               </h2>
               <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed">
-                系统已根据你的历史准确率与基准速度（
-                {profile.baseline_rt_ms ? `${profile.baseline_rt_ms}ms` : "默认标准"}
-                ）自动编排今日课表，关卡间留有 8 秒呼吸过渡。
+                {isEn
+                  ? `Auto-calibrated to your baseline speed (${profile.baseline_rt_ms ? `${profile.baseline_rt_ms}ms` : "Standard"}) with 8-second breathers between stages.`
+                  : `系统已根据你的历史准确率与基准速度（${profile.baseline_rt_ms ? `${profile.baseline_rt_ms}ms` : "默认标准"}）自动编排今日课表，关卡间留有 8 秒呼吸过渡。`}
               </p>
 
               <div className="flex items-center gap-2 pt-1">
@@ -451,7 +475,7 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
                       : "bg-slate-900/70 border-slate-800 text-slate-400"
                   }`}
                 >
-                  标准 5 分钟特训
+                  {isEn ? "Standard 5-Min Circuit" : "标准 5 分钟特训"}
                 </button>
                 <button
                   type="button"
@@ -462,7 +486,7 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
                       : "bg-slate-900/70 border-slate-800 text-slate-400"
                   }`}
                 >
-                  90 秒极速热身版
+                  {isEn ? "90s Express Warmup" : "90 秒极速热身版"}
                 </button>
               </div>
             </div>
@@ -475,10 +499,20 @@ export const DailyWorkoutView: React.FC<DailyWorkoutViewProps> = ({
                 className="min-w-[220px] justify-center"
               >
                 <Play className="w-5 h-5 fill-current" />
-                <span>{todayDone ? "再刷一组每日特训" : "启动今日组合特训"}</span>
+                <span>
+                  {todayDone
+                    ? isEn
+                      ? "Run Another Circuit"
+                      : "再刷一组每日特训"
+                    : isEn
+                      ? "Start Daily Circuit"
+                      : "启动今日组合特训"}
+                </span>
               </PushButton>
               <span className="text-[11px] text-slate-400 text-center sm:text-right">
-                共 4 节连贯训练 · 累计打卡 {profile.daily_workout_dates.length} 天
+                {isEn
+                  ? `4 stages · ${profile.daily_workout_dates.length} days completed`
+                  : `共 4 节连贯训练 · 累计打卡 ${profile.daily_workout_dates.length} 天`}
               </span>
             </div>
           </div>

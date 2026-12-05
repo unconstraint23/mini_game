@@ -202,7 +202,9 @@ export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
   const speakDistractor = useCallback(
     (trial: StroopTrial) => {
       if (!voiceInterference) return;
-      void speechManager.speak(`${trial.distractor_speak}色`, {
+      const spoken =
+        settings.locale === "en" ? trial.distractor_speak : `${trial.distractor_speak}色`;
+      void speechManager.speak(spoken, {
         rate: Math.min(1.4, settings.speech_rate + 0.1),
         volume: settings.speech_volume,
         engine: settings.tts_engine,
@@ -418,6 +420,7 @@ export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
           mode,
           conflict_ratio: conflictRatio,
           trial_count: 160,
+          locale: settings.locale,
         });
       } catch {
         nextPlan = buildFallbackStroopPlan(durationSec, mode, conflictRatio);
@@ -537,7 +540,7 @@ export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
                 }`}
               >
                 <Palette className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span>看颜色</span>
+                <span>{settings.locale === "en" ? "INK COLOR" : "看颜色"}</span>
               </div>
               <div
                 className={`flex items-center justify-center gap-2 rounded-2xl px-3 py-2 sm:px-4 sm:py-2.5 border-2 font-black text-sm sm:text-base transition-all duration-150 ${
@@ -547,7 +550,7 @@ export const Scene2StroopView: React.FC<Scene2StroopViewProps> = ({
                 }`}
               >
                 <Type className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span>看字义</span>
+                <span>{settings.locale === "en" ? "WORD MEANING" : "看字义"}</span>
               </div>
             </div>
           )}

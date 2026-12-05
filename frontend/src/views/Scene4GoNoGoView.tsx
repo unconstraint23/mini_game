@@ -125,8 +125,22 @@ export const Scene4GoNoGoView: React.FC<Scene4GoNoGoViewProps> = ({
 }) => {
   const adaptivePreset = getScene4AdaptiveParams(workoutConfig?.adaptiveLevel ?? adaptiveLevel);
   // Setup config
-  const [goInput, setGoInput] = useState("拍手, 出拳");
-  const [nogoInput, setNogoInput] = useState("停, 别动");
+  const [goInput, setGoInput] = useState(
+    settings.locale === "en" ? "Clap, Punch" : "拍手, 出拳"
+  );
+  const [nogoInput, setNogoInput] = useState(
+    settings.locale === "en" ? "Stop, Freeze" : "停, 别动"
+  );
+  useEffect(() => {
+    if (settings.locale === "en" && goInput === "拍手, 出拳") {
+      setGoInput("Clap, Punch");
+      setNogoInput("Stop, Freeze");
+    } else if (settings.locale === "zh" && goInput === "Clap, Punch") {
+      setGoInput("拍手, 出拳");
+      setNogoInput("停, 别动");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.locale]);
   const [durationSec, setDurationSec] = useState(workoutConfig?.durationSec ?? 60);
   const [nogoRatio, setNogoRatio] = useState(
     settings.adaptive_enabled || workoutConfig ? adaptivePreset.nogo_ratio : 0.3

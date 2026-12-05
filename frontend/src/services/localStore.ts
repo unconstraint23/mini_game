@@ -27,11 +27,17 @@ const STROOP_COLORS: Array<[ColorKey, string]> = [
   ["green", "绿"],
   ["yellow", "黄"],
 ];
-const STROOP_TEXT: Record<ColorKey, string> = {
+const STROOP_TEXT_ZH: Record<ColorKey, string> = {
   red: "红",
   blue: "蓝",
   green: "绿",
   yellow: "黄",
+};
+const STROOP_TEXT_EN: Record<ColorKey, string> = {
+  red: "RED",
+  blue: "BLUE",
+  green: "GREEN",
+  yellow: "YELLOW",
 };
 
 export function toLocalDateStr(d: Date = new Date()): string {
@@ -114,7 +120,7 @@ export const localStore = {
 
     return {
       status: "ok",
-      version: isDesktop ? window.neuropulse?.appVersion || "2.0.0" : "2.0.0",
+      version: isDesktop ? window.neuropulse?.appVersion || "2.1.0" : "2.1.0",
       platform,
       native_tts_available: nativeTts,
       db_path: isDesktop ? "electron-atomic-json" : storageEngine.getDriver(),
@@ -237,7 +243,9 @@ export const localStore = {
     max_interval_ms: number;
     swap_count: number;
     swap_countdown_sec: number;
+    locale?: "zh" | "en";
   }): Scene1Plan {
+    const isEn = payload.locale === "en";
     const totalMs = payload.duration_sec * 1000;
     const maxSaneSwaps = Math.max(0, Math.floor((payload.duration_sec - 12) / 18));
     const effectiveSwaps = Math.min(payload.swap_count, maxSaneSwaps);
@@ -274,8 +282,8 @@ export const localStore = {
           seq,
           at_ms: swapTriggers[swapIdx],
           kind: "hand_swap",
-          label: "换手准备",
-          speak_text: "请换手",
+          label: isEn ? "Swap Hands" : "换手准备",
+          speak_text: isEn ? "Swap hands" : "请换手",
           countdown_sec: payload.swap_countdown_sec,
         });
         cursor = swapTriggers[swapIdx] + 1100;
@@ -331,7 +339,9 @@ export const localStore = {
     mode: "ink" | "mixed";
     conflict_ratio: number;
     trial_count?: number;
+    locale?: "zh" | "en";
   }): Scene2Plan {
+    const dict = payload.locale === "en" ? STROOP_TEXT_EN : STROOP_TEXT_ZH;
     const count = payload.trial_count ?? 160;
     const keys = STROOP_COLORS.map(([k]) => k);
     const trials: StroopTrial[] = [];
@@ -361,12 +371,12 @@ export const localStore = {
       trials.push({
         seq,
         word_key: wordKey,
-        word_text: STROOP_TEXT[wordKey],
+        word_text: dict[wordKey],
         ink_key: inkKey,
         rule,
         answer_key: answerKey,
         is_conflict: wordKey !== inkKey,
-        distractor_speak: STROOP_TEXT[distractorKey],
+        distractor_speak: dict[distractorKey],
       });
     }
 

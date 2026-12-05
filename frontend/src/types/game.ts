@@ -1,4 +1,5 @@
 export type TtsEngineMode = "auto" | "webspeech" | "native";
+export type AppLocale = "zh" | "en";
 
 export type SceneId =
   | "scene_1_dual_object"
@@ -85,6 +86,7 @@ export interface UserSettings {
   adaptive_enabled: boolean;
   daily_reminder_enabled: boolean;
   daily_reminder_time: string;
+  locale: AppLocale;
 }
 
 export interface AdaptiveLevels {
@@ -102,6 +104,9 @@ export interface UserProfile {
   rank_tier: string;
   adaptive_levels: AdaptiveLevels;
   daily_workout_dates: string[];
+  is_pro: boolean;
+  pro_license_key: string | null;
+  pro_activated_at: string | null;
   updated_at: string;
 }
 
@@ -290,6 +295,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   adaptive_enabled: true,
   daily_reminder_enabled: false,
   daily_reminder_time: "20:30",
+  locale: "zh",
 };
 
 export const DEFAULT_PROFILE: UserProfile = {
@@ -305,5 +311,8 @@ export const DEFAULT_PROFILE: UserProfile = {
     scene_4_gonogo: 2,
   },
   daily_workout_dates: [],
+  is_pro: false,
+  pro_license_key: null,
+  pro_activated_at: null,
   updated_at: new Date(0).toISOString(),
 };

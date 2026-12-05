@@ -4,9 +4,11 @@ import {
   ArrowUpCircle,
   BarChart3,
   Cpu,
+  Crown,
   Eye,
   Flame,
   FolderOpen,
+  Globe,
   Grid2x2,
   Palette,
   Sparkles,
@@ -14,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { AppUpdateInfo, AppView, HealthResponse, StatsOverview } from "../types/game";
+import { useI18n } from "../services/i18n";
 
 interface SidebarNavProps {
   activeView: AppView;
@@ -21,6 +24,8 @@ interface SidebarNavProps {
   disabled?: boolean;
   health: HealthResponse | null;
   stats: StatsOverview | null;
+  isPro: boolean;
+  onOpenPro: () => void;
   updateInfo?: AppUpdateInfo | null;
 }
 
@@ -30,8 +35,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   disabled = false,
   health,
   stats,
+  isPro,
+  onOpenPro,
   updateInfo,
 }) => {
+  const { isEn, onToggleLocale } = useI18n();
   const isMac =
     typeof window !== "undefined" &&
     (window.neuropulse?.platform === "darwin" ||
@@ -46,36 +54,36 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   }[] = [
     {
       id: "workout",
-      label: "今日 5 分钟特训",
-      sub: "四维串联课表 · 智能定级",
+      label: isEn ? "5-Min Daily Workout" : "今日 5 分钟特训",
+      sub: isEn ? "4-Stage Flow Circuit" : "四维串联课表 · 智能定级",
       icon: <Zap className="w-4 h-4" />,
       accent: "text-amber-300 bg-amber-400/20",
     },
     {
       id: "scene1",
-      label: "场景 1 · 双物反应",
-      sub: "换手反转测速 + 声控计时",
+      label: isEn ? "Scene 1 · Dual Switch" : "场景 1 · 双物反应",
+      sub: isEn ? "Hand-Swap Reversal RT" : "换手反转测速 + 声控计时",
       icon: <Activity className="w-4 h-4" />,
       accent: "text-cyan-300 bg-cyan-400/20",
     },
     {
       id: "scene2",
-      label: "场景 2 · Stroop",
-      sub: "色词抗干扰 · 冲动抑制",
+      label: isEn ? "Scene 2 · Stroop" : "场景 2 · Stroop",
+      sub: isEn ? "Color-Word Inhibition" : "色词抗干扰 · 冲动抑制",
       icon: <Palette className="w-4 h-4" />,
       accent: "text-fuchsia-300 bg-fuchsia-400/20",
     },
     {
       id: "scene3",
-      label: "场景 3 · 3D 追踪",
-      sub: "Three.js 多球空间追踪",
+      label: isEn ? "Scene 3 · 3D MOT" : "场景 3 · 3D 追踪",
+      sub: isEn ? "3D Spatial Tracking" : "Three.js 多球空间追踪",
       icon: <Eye className="w-4 h-4" />,
       accent: "text-sky-300 bg-sky-400/20",
     },
     {
       id: "scene4",
-      label: "场景 4 · 听觉急停",
-      sub: "Go / No-Go 急停反射",
+      label: isEn ? "Scene 4 · Go/No-Go" : "场景 4 · 听觉急停",
+      sub: isEn ? "Auditory Stop Reflex" : "Go / No-Go 急停反射",
       icon: <Timer className="w-4 h-4" />,
       accent: "text-amber-300 bg-amber-400/20",
     },
@@ -84,14 +92,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   const toolItems: { id: AppView; label: string; sub: string; icon: React.ReactNode }[] = [
     {
       id: "scenes",
-      label: "训练场景库",
-      sub: "全部模块与玩法总览",
+      label: isEn ? "Training Hub" : "训练场景库",
+      sub: isEn ? "All 4 Cognitive Modules" : "全部模块与玩法总览",
       icon: <Grid2x2 className="w-4 h-4" />,
     },
     {
       id: "history",
-      label: "成长雷达与档案",
-      sub: "四维雷达 · 趋势 · 备份",
+      label: isEn ? "4D Radar & Archive" : "成长雷达与档案",
+      sub: isEn ? "Radar · Trends · Backup" : "四维雷达 · 趋势 · 备份",
       icon: <BarChart3 className="w-4 h-4" />,
     },
   ];
@@ -110,35 +118,79 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
   return (
     <aside className="hidden md:flex w-64 shrink-0 h-full flex-col border-r border-slate-800/80 bg-[#090F1E]/95 backdrop-blur-xl select-none">
-      {/* Draggable header with macOS traffic light clearance */}
       <div
-        className={`ui-drag-region px-5 ${isMac ? "pt-11" : "pt-5"} pb-4 border-b border-slate-800/70`}
+        className={`ui-drag-region px-4 ${isMac ? "pt-11" : "pt-5"} pb-3.5 border-b border-slate-800/70 space-y-3`}
       >
-        <div className="flex items-center gap-3">
-          <div className="relative w-10 h-10 rounded-2xl bg-gradient-to-br from-cyan-400 via-sky-500 to-orange-500 p-[1.5px] shadow-[0_0_24px_-4px_rgba(34,211,238,0.6)]">
-            <div className="w-full h-full rounded-[14.5px] bg-slate-950 flex items-center justify-center">
-              <Sparkles className="w-5 h-5 text-cyan-300" />
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="relative w-9 h-9 rounded-2xl bg-gradient-to-br from-cyan-400 via-sky-500 to-orange-500 p-[1.5px] shadow-[0_0_24px_-4px_rgba(34,211,238,0.6)] shrink-0">
+              <div className="w-full h-full rounded-[14px] bg-slate-950 flex items-center justify-center">
+                <Sparkles className="w-4 h-4 text-cyan-300" />
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-sm font-extrabold tracking-tight text-white leading-tight">
+                  NeuroPulse
+                </h1>
+                {isPro && (
+                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40">
+                    PRO
+                  </span>
+                )}
+              </div>
+              <p className="text-[10px] text-cyan-300/80 font-medium truncate">
+                {isEn ? "Reflex & Focus Studio" : "灵动反应 · 专注力工作室"}
+              </p>
             </div>
           </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <h1 className="text-base font-extrabold tracking-tight text-white leading-tight">
-                NeuroPulse
-              </h1>
-              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-400/25">
-                v2.0
-              </span>
-            </div>
-            <p className="text-[11px] text-cyan-300/80 font-medium">灵动反应 · 专注力工作室</p>
-          </div>
+
+          <button
+            type="button"
+            onClick={onToggleLocale}
+            title={isEn ? "切换为简体中文" : "Switch to English"}
+            className="ui-no-drag inline-flex items-center gap-1 rounded-xl bg-slate-900 border border-slate-700/80 hover:border-cyan-400/50 px-2 py-1 text-[11px] font-bold text-slate-200 hover:text-cyan-300 transition cursor-pointer shrink-0"
+          >
+            <Globe className="w-3 h-3 text-cyan-300" />
+            <span>{isEn ? "EN" : "中"}</span>
+          </button>
         </div>
+
+        {/* Pro Upgrade / Status Strip */}
+        <button
+          type="button"
+          onClick={onOpenPro}
+          className={`ui-no-drag w-full flex items-center justify-between px-3 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+            isPro
+              ? "bg-amber-500/10 border-amber-400/35 text-amber-200 hover:bg-amber-500/20"
+              : "bg-gradient-to-r from-amber-500/20 via-orange-500/15 to-amber-500/10 border-amber-400/40 text-amber-200 hover:border-amber-300"
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            <Crown className="w-3.5 h-3.5 text-amber-300" />
+            <span>
+              {isPro
+                ? isEn
+                  ? "Pro Lifetime Active"
+                  : "Pro 终身版已激活"
+                : isEn
+                  ? "Unlock Pro Lifetime"
+                  : "升级 Pro 终身买断版"}
+            </span>
+          </span>
+          {!isPro && (
+            <span className="text-[10px] bg-amber-400/20 px-1.5 py-0.5 rounded text-amber-200">
+              {isEn ? "$4.99" : "¥18"}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Navigation items */}
-      <nav className="flex-1 px-3 py-3.5 space-y-4 overflow-y-auto">
+      <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto">
         <div>
           <div className="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            特训与场景
+            {isEn ? "WORKOUT & SCENES" : "特训与场景"}
           </div>
           <div className="space-y-1">
             {sceneItems.map((item) => {
@@ -174,7 +226,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
 
         <div>
           <div className="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            总览与档案
+            {isEn ? "HUB & ANALYTICS" : "总览与档案"}
           </div>
           <div className="space-y-1">
             {toolItems.map((item) => {
@@ -219,9 +271,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           >
             <span className="flex items-center gap-1.5 truncate">
               <ArrowUpCircle className="w-4 h-4 shrink-0" />
-              发现新版 v{updateInfo.latestVersion}
+              {isEn ? `New v${updateInfo.latestVersion}` : `发现新版 v${updateInfo.latestVersion}`}
             </span>
-            <span className="text-[10px] underline shrink-0">立即更新</span>
+            <span className="text-[10px] underline shrink-0">
+              {isEn ? "Update" : "立即更新"}
+            </span>
           </button>
         )}
 
@@ -229,16 +283,24 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-amber-300 text-xs font-bold">
               <Flame className="w-4 h-4" />
-              <span>连续专注</span>
+              <span>{isEn ? "Focus Streak" : "连续专注"}</span>
             </div>
             <span className="text-lg font-black tabular-nums text-white">
               {stats?.streak_days ?? 0}{" "}
-              <span className="text-xs font-normal text-slate-400">天</span>
+              <span className="text-xs font-normal text-slate-400">
+                {isEn ? "d" : "天"}
+              </span>
             </span>
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-            <span>今日已完成 {stats?.today_sessions ?? 0} 次</span>
-            <span className="text-cyan-300 font-semibold">{todayMin} 分钟</span>
+            <span>
+              {isEn
+                ? `Today: ${stats?.today_sessions ?? 0} runs`
+                : `今日已完成 ${stats?.today_sessions ?? 0} 次`}
+            </span>
+            <span className="text-cyan-300 font-semibold">
+              {todayMin} {isEn ? "min" : "分钟"}
+            </span>
           </div>
         </div>
 
@@ -252,16 +314,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             <Cpu className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <span className="text-slate-400 truncate">
               {health
-                ? health.db_path === "electron-atomic-json"
-                  ? "桌面原子持久引擎已就绪"
+                ? isEn
+                  ? "Offline Engine Ready"
                   : "本地持久离线引擎已就绪"
-                : "正在初始化存储..."}
+                : isEn
+                  ? "Initializing..."
+                  : "正在初始化存储..."}
             </span>
           </div>
           {window.neuropulse?.openDataFolder && (
             <button
               type="button"
-              title="打开本地数据存档目录"
+              title={isEn ? "Open Data Folder" : "打开本地数据存档目录"}
               onClick={() => void window.neuropulse?.openDataFolder()}
               className="text-slate-500 hover:text-cyan-300 transition-colors cursor-pointer"
             >

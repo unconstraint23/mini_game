@@ -6,6 +6,7 @@ import {
   Clock,
   Flame,
   RotateCcw,
+  Share2,
   ShieldCheck,
   Sliders,
   Sparkles,
@@ -13,11 +14,13 @@ import {
   Zap,
 } from "lucide-react";
 import { SCENE_META, type SceneId, type TrainingSession } from "../types/game";
+import { getSceneTitleI18n, useI18n } from "../services/i18n";
 import { PushButton } from "../components/uiverse/UiverseControls";
 
 interface SessionSummaryModalProps {
   session: TrainingSession | null;
   adaptiveMessage?: string | null;
+  onSharePoster: (session: TrainingSession) => void;
   onReplay: () => void;
   onBackToSetup: () => void;
   onViewHistory: () => void;
@@ -26,14 +29,20 @@ interface SessionSummaryModalProps {
 export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
   session,
   adaptiveMessage,
+  onSharePoster,
   onReplay,
   onBackToSetup,
   onViewHistory,
 }) => {
+  const { locale, isEn } = useI18n();
   if (!session) return null;
 
   const meta =
     SCENE_META[session.scene_id as SceneId] ?? SCENE_META.scene_1_dual_object;
+  const i18nMeta = getSceneTitleI18n(
+    (session.scene_id as SceneId) || "scene_1_dual_object",
+    locale
+  );
   const extra = (session.extra_metrics ?? {}) as Record<string, number | string | boolean>;
 
   const mins = Math.floor(session.actual_duration_sec / 60);
@@ -68,18 +77,28 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
           <span
             className={`inline-flex items-center rounded-full border px-3 py-0.5 text-[11px] font-bold mb-2 ${meta.badgeClass}`}
           >
-            {meta.shortTag}
+            {i18nMeta.shortTag}
           </span>
           <h2 className="text-2xl font-extrabold text-white">
-            {session.completed ? "专注训练圆满完成！" : "已保存本次训练记录"}
+            {session.completed
+              ? isEn
+                ? "Session Complete!"
+                : "专注训练圆满完成！"
+              : isEn
+                ? "Session Saved"
+                : "已保存本次训练记录"}
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            训练数据已自动写入本地持久专注档案
+            {isEn
+              ? "Metrics securely saved to your local offline profile"
+              : "训练数据已自动写入本地持久专注档案"}
           </p>
 
           {/* Focus Score Pill */}
           <div className="mt-4 inline-flex items-baseline gap-2 rounded-2xl bg-slate-950/90 border border-slate-800 px-6 py-2.5">
-            <span className="text-xs text-slate-400">本次专注评分</span>
+            <span className="text-xs text-slate-400">
+              {isEn ? "Focus Score" : "本次专注评分"}
+            </span>
             <span className="text-4xl font-black tabular-nums text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-emerald-300 to-amber-300">
               {session.focus_score}
             </span>
@@ -265,23 +284,38 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
           </>
         )}
 
+        {/* Share Viral Poster Banner */}
+        <div className="mt-5">
+          <PushButton
+            variant="amber"
+            size="md"
+            onClick={() => onSharePoster(session)}
+            className="w-full justify-center"
+          >
+            <Share2 className="w-4 h-4" />
+            <span>
+              {isEn ? "Generate HD Challenge Poster (QR)" : "生成高颜值战绩海报 · 晒分挑战好友"}
+            </span>
+          </PushButton>
+        </div>
+
         {/* Actions */}
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           {isScene1 ? (
             <PushButton variant="cyan" size="md" onClick={onReplay} className="flex-1">
               <RotateCcw className="w-4 h-4" />
-              <span>再来一局</span>
+              <span>{isEn ? "Play Again" : "再来一局"}</span>
             </PushButton>
           ) : (
             <PushButton variant="cyan" size="md" onClick={onBackToSetup} className="flex-1">
               <RotateCcw className="w-4 h-4" />
-              <span>返回场景继续练</span>
+              <span>{isEn ? "Train Again" : "返回场景继续练"}</span>
             </PushButton>
           )}
           {isScene1 && (
             <PushButton variant="ghost" size="md" onClick={onBackToSetup}>
               <Sliders className="w-4 h-4" />
-              <span>调整配置</span>
+              <span>{isEn ? "Settings" : "调整配置"}</span>
             </PushButton>
           )}
           <button
@@ -289,7 +323,7 @@ export const SessionSummaryModal: React.FC<SessionSummaryModalProps> = ({
             onClick={onViewHistory}
             className="text-xs font-semibold text-cyan-300 hover:text-cyan-200 px-2 py-2 cursor-pointer"
           >
-            查看档案 →
+            {isEn ? "4D Radar →" : "查看档案 →"}
           </button>
         </div>
       </div>

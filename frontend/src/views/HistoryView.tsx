@@ -9,6 +9,7 @@ import {
   Flame,
   Play,
   Radar,
+  Share2,
   Trash2,
   TrendingUp,
   Upload,
@@ -24,6 +25,7 @@ import {
   type UserSettings,
 } from "../types/game";
 import { GlowToggle, TactileCard } from "../components/uiverse/UiverseControls";
+import { formatRankLabel, useI18n } from "../services/i18n";
 
 interface HistoryViewProps {
   stats: StatsOverview | null;
@@ -36,6 +38,7 @@ interface HistoryViewProps {
   onExportBackup: () => Promise<void>;
   onImportBackup: (fileText: string) => Promise<void>;
   onUpdateReminder: (enabled: boolean, timeHHMM: string) => void;
+  onShareRadarPoster: () => void;
 }
 
 function formatDuration(sec: number): string {
@@ -163,7 +166,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onExportBackup,
   onImportBackup,
   onUpdateReminder,
+  onShareRadarPoster,
 }) => {
+  const { locale, isEn } = useI18n();
   const [filterScene, setFilterScene] = useState<"all" | SceneId>("all");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -203,21 +208,31 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-2xl font-extrabold text-white tracking-tight">
-              神经成长雷达与专注档案
+              {isEn ? "4D Neural Radar & Focus Archive" : "神经成长雷达与专注档案"}
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              段位：{profile.rank_tier} · 本地持久化防丢保护已开启，支持跨设备备份迁移
+              {isEn
+                ? `Rank: ${formatRankLabel(profile.rank_tier, locale)} · Durable offline storage & JSON migration`
+                : `段位：${profile.rank_tier} · 本地持久化防丢保护已开启，支持跨设备备份迁移`}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onShareRadarPoster}
+              className="ui-chip text-emerald-200 border-emerald-400/45 bg-emerald-500/15"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>{isEn ? "Share Poster" : "晒战绩海报"}</span>
+            </button>
             <button
               type="button"
               onClick={() => void onExportBackup()}
               className="ui-chip text-cyan-200 border-cyan-500/35"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>导出备份 (.json)</span>
+              <span>{isEn ? "Export (.json)" : "导出备份 (.json)"}</span>
             </button>
             <button
               type="button"
@@ -225,7 +240,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               className="ui-chip text-amber-200 border-amber-500/35"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>导入恢复</span>
+              <span>{isEn ? "Import" : "导入恢复"}</span>
             </button>
             <input
               ref={fileInputRef}

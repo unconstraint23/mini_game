@@ -127,11 +127,12 @@ async function synthesizeNativeWav(text: string, rate = 1.0): Promise<Buffer> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "np_tts_"));
   try {
     let wavBuf: Buffer;
+    const isEnglishOnly = /^[a-zA-Z0-9\s,!.'-]+$/.test(clean) && /[a-zA-Z]/.test(clean);
     if (process.platform === "darwin") {
       const aiffPath = path.join(tmpDir, "speech.aiff");
       const wavPath = path.join(tmpDir, "speech.wav");
       const wpm = Math.max(130, Math.min(310, Math.round(185 * rate)));
-      const voice = await resolveMacChineseVoice();
+      const voice = isEnglishOnly ? "Samantha" : await resolveMacChineseVoice();
       const args = ["-r", String(wpm), "-o", aiffPath];
       if (voice) args.push("-v", voice);
       args.push(clean);
@@ -148,12 +149,13 @@ async function synthesizeNativeWav(text: string, rate = 1.0): Promise<Buffer> {
       const sapiRate = Math.max(-5, Math.min(6, Math.round((rate - 1.0) * 6)));
       const escapedText = clean.replace(/'/g, "''");
       const escapedPath = wavPath.replace(/'/g, "''");
+      const culturePrefix = isEnglishOnly ? "en*" : "zh*";
       const psScript = [
         "Add-Type -AssemblyName System.Speech;",
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;",
         `$s.Rate = ${sapiRate};`,
-        "$zh = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'zh*' } | Select-Object -First 1;",
-        "if ($zh) { $s.SelectVoice($zh.VoiceInfo.Name) };",
+        `$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like '${culturePrefix}' } | Select-Object -First 1;`,
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) };",
         `$s.SetOutputToWaveFile('${escapedPath}');`,
         `$s.Speak('${escapedText}');`,
         "$s.Dispose();",

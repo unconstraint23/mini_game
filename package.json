@@ -1,6 +1,6 @@
 {
   "name": "neuropulse-focus",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "NeuroPulse — 轻量级神经反应与专注力训练工具 (macOS / Windows 11 / Android / iOS / PWA)",
   "private": true,
   "main": "dist-electron/main.js",

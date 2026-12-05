@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_PROFILE,
   DEFAULT_SETTINGS,
+  type AppLocale,
   type AppUpdateInfo,
   type AppView,
   type CueEvent,
@@ -24,6 +25,7 @@ import {
   rankTierFromLevels,
 } from "./services/adaptiveDifficulty";
 import { api } from "./services/api";
+import { I18nProvider, swapItemLanguage } from "./services/i18n";
 import { toLocalDateStr } from "./services/localStore";
 import { nativeBridge } from "./services/native";
 import { soundFx } from "./services/soundFx";
@@ -31,6 +33,7 @@ import { speechManager } from "./services/speech";
 import { DailyWorkoutView } from "./views/DailyWorkoutView";
 import { HistoryView } from "./views/HistoryView";
 import { OnboardingModal } from "./views/OnboardingModal";
+import { ProUpgradeModal } from "./views/ProUpgradeModal";
 import { Scene1PlayView } from "./views/Scene1PlayView";
 import { Scene1SetupView } from "./views/Scene1SetupView";
 import { Scene2StroopView } from "./views/Scene2StroopView";
@@ -38,8 +41,10 @@ import { Scene3MotView } from "./views/Scene3MotView";
 import { Scene4GoNoGoView } from "./views/Scene4GoNoGoView";
 import { ScenesHubView } from "./views/ScenesHubView";
 import { SessionSummaryModal } from "./views/SessionSummaryModal";
+import { SharePosterModal } from "./views/SharePosterModal";
 
 function buildFallbackPlan(s: UserSettings): Scene1Plan {
+  const isEn = s.locale === "en";
   const totalMs = s.duration_sec * 1000;
   const maxSaneSwaps = Math.max(0, Math.floor((s.duration_sec - 12) / 18));
   const swaps = Math.min(s.swap_count, maxSaneSwaps);
@@ -68,8 +73,8 @@ function buildFallbackPlan(s: UserSettings): Scene1Plan {
         seq,
         at_ms: swapPoints[swapIdx],
         kind: "hand_swap",
-        label: "换手准备",
-        speak_text: "请换手",
+        label: isEn ? "Swap Hands" : "换手准备",
+        speak_text: isEn ? "Swap hands" : "请换手",
         countdown_sec: s.swap_countdown_sec,
       });
       cursor = swapPoints[swapIdx] + 1100;
@@ -130,8 +135,13 @@ export const App: React.FC = () => {
   const [isStarting, setIsStarting] = useState(false);
   const [summarySession, setSummarySession] = useState<TrainingSession | null>(null);
   const [adaptiveMessage, setAdaptiveMessage] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
 
+  // P3 Viral Share Poster & Pro Upgrade Modals
+  const [posterOpen, setPosterOpen] = useState(false);
+  const [posterSession, setPosterSession] = useState<TrainingSession | null>(null);
+  const [proModalOpen, setProModalOpen] = useState(false);
+
+  const [toast, setToast] = useState<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -190,6 +200,35 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const handleToggleLocale = useCallback(() => {
+    const nextLocale: AppLocale = settings.locale === "en" ? "zh" : "en";
+    const nextItemA = swapItemLanguage(settings.item_a, nextLocale);
+    const nextItemB = swapItemLanguage(settings.item_b, nextLocale);
+    handleUpdateSettings({
+      locale: nextLocale,
+      item_a: nextItemA,
+      item_b: nextItemB,
+    });
+    showToast(nextLocale === "en" ? "Switched to English (UI + Voice)" : "已切换为简体中文（界面 + 语音）");
+  }, [handleUpdateSettings, settings.item_a, settings.item_b, settings.locale, showToast]);
+
+  const handleActivatePro = useCallback(
+    async (licenseKey: string) => {
+      const updated = await api.saveProfile({
+        is_pro: true,
+        pro_license_key: licenseKey,
+        pro_activated_at: new Date().toISOString(),
+      });
+      setProfile(updated);
+      showToast(
+        settings.locale === "en"
+          ? "NeuroPulse Pro Lifetime Unlocked!"
+          : "恭喜！已永久解锁 NeuroPulse Pro 尊享版"
+      );
+    },
+    [settings.locale, showToast]
+  );
+
   const handleCompleteOnboarding = useCallback(
     async (patch: Partial<UserProfile>, goWorkout: boolean) => {
       const updated = await api.saveProfile(patch);
@@ -244,7 +283,11 @@ export const App: React.FC = () => {
       const itemA = cfg.item_a.trim();
       const itemB = cfg.item_b.trim();
       if (!itemA || !itemB || itemA === itemB) {
-        showToast("请输入两种互不相同的物品名称");
+        showToast(
+          cfg.locale === "en"
+            ? "Please enter two distinct item names"
+            : "请输入两种互不相同的物品名称"
+        );
         return;
       }
 
@@ -265,6 +308,7 @@ export const App: React.FC = () => {
             max_interval_ms: cfg.max_interval_ms,
             swap_count: cfg.swap_count,
             swap_countdown_sec: cfg.swap_countdown_sec,
+            locale: cfg.locale,
           });
         } catch {
           plan = buildFallbackPlan(cfg);
@@ -274,16 +318,18 @@ export const App: React.FC = () => {
           { length: cfg.swap_countdown_sec },
           (_, i) => String(i + 1)
         );
-        await speechManager.prewarm(
-          [itemA, itemB, "开始", "请换手", "训练完成，干得漂亮", ...countdownWords],
-          {
-            rate: cfg.speech_rate,
-            volume: cfg.speech_volume,
-            engine: cfg.tts_engine,
-            voiceName: cfg.voice_name,
-            nativeAvailable: health?.native_tts_available,
-          }
-        );
+        const warmList =
+          cfg.locale === "en"
+            ? [itemA, itemB, "Go", "Swap hands", ...countdownWords]
+            : [itemA, itemB, "开始", "请换手", "训练完成，干得漂亮", ...countdownWords];
+
+        await speechManager.prewarm(warmList, {
+          rate: cfg.speech_rate,
+          volume: cfg.speech_volume,
+          engine: cfg.tts_engine,
+          voiceName: cfg.voice_name,
+          nativeAvailable: health?.native_tts_available,
+        });
 
         setActiveView("scene1");
         setActivePlan(plan);
@@ -302,7 +348,13 @@ export const App: React.FC = () => {
       if (settings.adaptive_enabled) {
         const sceneKey = (payload.scene_id as SceneId) || "scene_1_dual_object";
         const currentLv = profile.adaptive_levels[sceneKey] ?? 2;
-        const evalRes = evaluateSessionLevelChange(sceneKey, currentLv, saved);
+        const evalRes = evaluateSessionLevelChange(
+          sceneKey,
+          currentLv,
+          saved,
+          profile.is_pro,
+          settings.locale
+        );
         if (evalRes.delta !== 0) {
           const nextLevels = {
             ...profile.adaptive_levels,
@@ -313,8 +365,8 @@ export const App: React.FC = () => {
             rank_tier: rankTierFromLevels(nextLevels),
           });
           setProfile(nextProfile);
-          note = evalRes.message;
         }
+        note = evalRes.message;
       }
 
       const [st, list] = await Promise.all([api.getStats(), api.listSessions(80)]);
@@ -322,7 +374,7 @@ export const App: React.FC = () => {
       setSessions(list);
       return { saved, note };
     },
-    [profile.adaptive_levels, settings.adaptive_enabled]
+    [profile.adaptive_levels, profile.is_pro, settings.adaptive_enabled, settings.locale]
   );
 
   const handleFinishStandaloneSession = useCallback(
@@ -334,9 +386,7 @@ export const App: React.FC = () => {
         setAdaptiveMessage(note);
         setSummarySession(saved);
       } catch (err) {
-        showToast(
-          `本地记录保存失败：${err instanceof Error ? err.message : "请重试"}`
-        );
+        showToast(`本地记录保存失败：${err instanceof Error ? err.message : "请重试"}`);
         setSummarySession({
           ...payload,
           id: Date.now(),
@@ -359,8 +409,12 @@ export const App: React.FC = () => {
   const handleMarkWorkoutDone = useCallback(async () => {
     const updated = await api.markDailyWorkoutCompleted();
     setProfile(updated);
-    showToast("今日 5 分钟特训打卡完成！");
-  }, [showToast]);
+    showToast(
+      settings.locale === "en"
+        ? "Daily 5-Min Circuit Checked In!"
+        : "今日 5 分钟特训打卡完成！"
+    );
+  }, [settings.locale, showToast]);
 
   const handleDeleteSession = useCallback(
     async (sessionId: number) => {
@@ -368,9 +422,9 @@ export const App: React.FC = () => {
       const [st, list] = await Promise.all([api.getStats(), api.listSessions(80)]);
       setStats(st);
       setSessions(list);
-      showToast("已删除该条训练记录");
+      showToast(settings.locale === "en" ? "Session deleted" : "已删除该条训练记录");
     },
-    [showToast]
+    [settings.locale, showToast]
   );
 
   const handleExportBackup = useCallback(async () => {
@@ -386,15 +440,19 @@ export const App: React.FC = () => {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast("已导出完整训练档案 (.json)");
-  }, [showToast]);
+    showToast(
+      settings.locale === "en" ? "Exported backup (.json)" : "已导出完整训练档案 (.json)"
+    );
+  }, [settings.locale, showToast]);
 
   const handleImportBackup = useCallback(
     async (fileText: string) => {
       try {
         const res = await api.importBackup(fileText, "merge");
         await refreshData();
-        showToast(`恢复成功：新增合并 ${res.importedSessions} 条记录（总计 ${res.totalSessions} 条）`);
+        showToast(
+          `恢复成功：新增合并 ${res.importedSessions} 条记录（总计 ${res.totalSessions} 条）`
+        );
       } catch (err) {
         showToast(`备份导入失败：${err instanceof Error ? err.message : "文件格式无效"}`);
       }
@@ -434,6 +492,11 @@ export const App: React.FC = () => {
     [settings, showToast]
   );
 
+  const openSharePoster = useCallback((targetSession: TrainingSession | null) => {
+    setPosterSession(targetSession);
+    setPosterOpen(true);
+  }, []);
+
   const isPlayingAny = Boolean(activePlan) || subScenePlaying;
   const showOnboarding =
     profileLoaded && (!profile.onboarding_completed || showRetestModal);
@@ -454,147 +517,176 @@ export const App: React.FC = () => {
   }, [isPlayingAny]);
 
   return (
-    <div className="flex flex-col md:flex-row h-[100dvh] w-screen overflow-hidden bg-[#070B14] text-slate-100">
-      {!isPlayingAny && (
-        <>
-          <SidebarNav
-            activeView={activeView}
-            onSelectView={(v) => {
-              setSummarySession(null);
-              setActiveView(v);
-            }}
-            disabled={isPlayingAny}
-            health={health}
-            stats={stats}
-            updateInfo={updateInfo}
-          />
-          <MobileTopBar
-            activeView={activeView}
-            onSelectView={(v) => {
-              setSummarySession(null);
-              setActiveView(v);
-            }}
-            health={health}
-            stats={stats}
-          />
-          <IosInstallBanner />
-        </>
-      )}
-
-      <main className="relative flex-1 min-h-0 h-full overflow-hidden">
-        <ErrorBoundary label="训练舞台">
-          {activePlan ? (
-            <Scene1PlayView
-              plan={activePlan}
-              settings={settings}
-              nativeTtsAvailable={Boolean(health?.native_tts_available)}
-              onFinish={(p) => void handleFinishStandaloneSession(p)}
-              onCancel={() => setActivePlan(null)}
-            />
-          ) : activeView === "workout" ? (
-            <DailyWorkoutView
-              settings={settings}
-              profile={profile}
-              nativeTtsAvailable={Boolean(health?.native_tts_available)}
-              onPlayingChange={setSubScenePlaying}
-              onRecordStageSession={handleRecordWorkoutStage}
-              onMarkWorkoutDone={handleMarkWorkoutDone}
-              onJumpScene={setActiveView}
-              onOpenRetest={() => setShowRetestModal(true)}
-            />
-          ) : activeView === "scene1" ? (
-            <Scene1SetupView
-              settings={settings}
-              adaptiveLevel={profile.adaptive_levels.scene_1_dual_object}
-              presets={presets}
+    <I18nProvider locale={settings.locale} onToggleLocale={handleToggleLocale}>
+      <div className="flex flex-col md:flex-row h-[100dvh] w-screen overflow-hidden bg-[#070B14] text-slate-100">
+        {!isPlayingAny && (
+          <>
+            <SidebarNav
+              activeView={activeView}
+              onSelectView={(v) => {
+                setSummarySession(null);
+                setActiveView(v);
+              }}
+              disabled={isPlayingAny}
               health={health}
-              isStarting={isStarting}
-              onUpdateSettings={handleUpdateSettings}
-              onStartTraining={() => void startScene1Training()}
-              onCreatePreset={handleCreatePreset}
-              onSelectPreset={handleSelectPreset}
-              onDeletePreset={handleDeletePreset}
-            />
-          ) : activeView === "scene2" ? (
-            <Scene2StroopView
-              settings={settings}
-              adaptiveLevel={profile.adaptive_levels.scene_2_stroop}
-              nativeTtsAvailable={Boolean(health?.native_tts_available)}
-              onPlayingChange={setSubScenePlaying}
-              onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
-            />
-          ) : activeView === "scene3" ? (
-            <Scene3MotView
-              settings={settings}
-              adaptiveLevel={profile.adaptive_levels.scene_3_mot_3d}
-              onPlayingChange={setSubScenePlaying}
-              onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
-            />
-          ) : activeView === "scene4" ? (
-            <Scene4GoNoGoView
-              settings={settings}
-              adaptiveLevel={profile.adaptive_levels.scene_4_gonogo}
-              nativeTtsAvailable={Boolean(health?.native_tts_available)}
-              onPlayingChange={setSubScenePlaying}
-              onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
-            />
-          ) : activeView === "history" ? (
-            <HistoryView
               stats={stats}
-              profile={profile}
-              settings={settings}
-              sessions={sessions}
-              onReplayConfig={handleReplayHistoryConfig}
-              onJumpScene={setActiveView}
-              onDeleteSession={handleDeleteSession}
-              onExportBackup={handleExportBackup}
-              onImportBackup={handleImportBackup}
-              onUpdateReminder={handleUpdateReminder}
+              isPro={profile.is_pro}
+              onOpenPro={() => setProModalOpen(true)}
+              updateInfo={updateInfo}
             />
-          ) : (
-            <ScenesHubView onSelectScene={setActiveView} />
-          )}
-        </ErrorBoundary>
-      </main>
+            <MobileTopBar
+              activeView={activeView}
+              onSelectView={(v) => {
+                setSummarySession(null);
+                setActiveView(v);
+              }}
+              health={health}
+              stats={stats}
+              isPro={profile.is_pro}
+              onOpenPro={() => setProModalOpen(true)}
+            />
+            <IosInstallBanner />
+          </>
+        )}
 
-      {!isPlayingAny && (
-        <MobileBottomNav
-          activeView={activeView}
-          onSelectView={(v) => {
+        <main className="relative flex-1 min-h-0 h-full overflow-hidden">
+          <ErrorBoundary label="训练舞台">
+            {activePlan ? (
+              <Scene1PlayView
+                plan={activePlan}
+                settings={settings}
+                nativeTtsAvailable={Boolean(health?.native_tts_available)}
+                onFinish={(p) => void handleFinishStandaloneSession(p)}
+                onCancel={() => setActivePlan(null)}
+              />
+            ) : activeView === "workout" ? (
+              <DailyWorkoutView
+                settings={settings}
+                profile={profile}
+                nativeTtsAvailable={Boolean(health?.native_tts_available)}
+                onPlayingChange={setSubScenePlaying}
+                onRecordStageSession={handleRecordWorkoutStage}
+                onMarkWorkoutDone={handleMarkWorkoutDone}
+                onJumpScene={setActiveView}
+                onOpenRetest={() => setShowRetestModal(true)}
+                onShareOverviewPoster={(s) => openSharePoster(s ?? sessions[0] ?? null)}
+              />
+            ) : activeView === "scene1" ? (
+              <Scene1SetupView
+                settings={settings}
+                adaptiveLevel={profile.adaptive_levels.scene_1_dual_object}
+                isPro={profile.is_pro}
+                presets={presets}
+                health={health}
+                isStarting={isStarting}
+                onUpdateSettings={handleUpdateSettings}
+                onStartTraining={() => void startScene1Training()}
+                onCreatePreset={handleCreatePreset}
+                onSelectPreset={handleSelectPreset}
+                onDeletePreset={handleDeletePreset}
+                onOpenPro={() => setProModalOpen(true)}
+              />
+            ) : activeView === "scene2" ? (
+              <Scene2StroopView
+                settings={settings}
+                adaptiveLevel={profile.adaptive_levels.scene_2_stroop}
+                nativeTtsAvailable={Boolean(health?.native_tts_available)}
+                onPlayingChange={setSubScenePlaying}
+                onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
+              />
+            ) : activeView === "scene3" ? (
+              <Scene3MotView
+                settings={settings}
+                adaptiveLevel={profile.adaptive_levels.scene_3_mot_3d}
+                onPlayingChange={setSubScenePlaying}
+                onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
+              />
+            ) : activeView === "scene4" ? (
+              <Scene4GoNoGoView
+                settings={settings}
+                adaptiveLevel={profile.adaptive_levels.scene_4_gonogo}
+                nativeTtsAvailable={Boolean(health?.native_tts_available)}
+                onPlayingChange={setSubScenePlaying}
+                onSessionComplete={(p) => void handleFinishStandaloneSession(p)}
+              />
+            ) : activeView === "history" ? (
+              <HistoryView
+                stats={stats}
+                profile={profile}
+                settings={settings}
+                sessions={sessions}
+                onReplayConfig={handleReplayHistoryConfig}
+                onJumpScene={setActiveView}
+                onDeleteSession={handleDeleteSession}
+                onExportBackup={handleExportBackup}
+                onImportBackup={handleImportBackup}
+                onUpdateReminder={handleUpdateReminder}
+                onShareRadarPoster={() => openSharePoster(sessions[0] ?? null)}
+              />
+            ) : (
+              <ScenesHubView onSelectScene={setActiveView} />
+            )}
+          </ErrorBoundary>
+        </main>
+
+        {!isPlayingAny && (
+          <MobileBottomNav
+            activeView={activeView}
+            onSelectView={(v) => {
+              setSummarySession(null);
+              setActiveView(v);
+            }}
+          />
+        )}
+
+        <SessionSummaryModal
+          session={summarySession}
+          adaptiveMessage={adaptiveMessage}
+          onSharePoster={(s) => openSharePoster(s)}
+          onReplay={() => void startScene1Training()}
+          onBackToSetup={() => {
             setSummarySession(null);
-            setActiveView(v);
+            setAdaptiveMessage(null);
+          }}
+          onViewHistory={() => {
+            setSummarySession(null);
+            setAdaptiveMessage(null);
+            setActiveView("history");
           }}
         />
-      )}
 
-      <SessionSummaryModal
-        session={summarySession}
-        adaptiveMessage={adaptiveMessage}
-        onReplay={() => void startScene1Training()}
-        onBackToSetup={() => {
-          setSummarySession(null);
-          setAdaptiveMessage(null);
-        }}
-        onViewHistory={() => {
-          setSummarySession(null);
-          setAdaptiveMessage(null);
-          setActiveView("history");
-        }}
-      />
+        <SharePosterModal
+          open={posterOpen}
+          session={posterSession}
+          profile={profile}
+          radar={stats?.radar}
+          locale={settings.locale}
+          onClose={() => setPosterOpen(false)}
+          onRequestPro={() => setProModalOpen(true)}
+        />
 
-      <OnboardingModal
-        open={showOnboarding}
-        isRetest={showRetestModal}
-        onComplete={(patch, goWorkout) => void handleCompleteOnboarding(patch, goWorkout)}
-        onCloseRetest={() => setShowRetestModal(false)}
-      />
+        <ProUpgradeModal
+          open={proModalOpen}
+          profile={profile}
+          locale={settings.locale}
+          onClose={() => setProModalOpen(false)}
+          onActivatePro={handleActivatePro}
+        />
 
-      {toast && (
-        <div className="fixed bottom-20 md:bottom-5 right-4 md:right-6 z-50 rounded-2xl border border-cyan-400/40 bg-slate-900/95 px-4 py-2.5 text-xs font-semibold text-cyan-200 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75)] backdrop-blur-md">
-          {toast}
-        </div>
-      )}
-    </div>
+        <OnboardingModal
+          open={showOnboarding}
+          isRetest={showRetestModal}
+          onComplete={(patch, goWorkout) => void handleCompleteOnboarding(patch, goWorkout)}
+          onCloseRetest={() => setShowRetestModal(false)}
+        />
+
+        {toast && (
+          <div className="fixed bottom-20 md:bottom-5 right-4 md:right-6 z-50 rounded-2xl border border-cyan-400/40 bg-slate-900/95 px-4 py-2.5 text-xs font-semibold text-cyan-200 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75)] backdrop-blur-md">
+            {toast}
+          </div>
+        )}
+      </div>
+    </I18nProvider>
   );
 };
 

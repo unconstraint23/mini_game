@@ -77,7 +77,10 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
 
   // Live cue & telemetry feedback
   const [activeCue, setActiveCue] = useState<ActiveCueSignal | null>(null);
-  const [lastCueLabel, setLastCueLabel] = useState<string>("等待首个指令...");
+  const isEn = settings.locale === "en";
+  const [lastCueLabel, setLastCueLabel] = useState<string>(
+    settings.locale === "en" ? "Waiting for first cue..." : "等待首个指令..."
+  );
   const [lastCueKind, setLastCueKind] = useState<"item_a" | "item_b" | null>(null);
   const [recentCues, setRecentCues] = useState<CueEvent[]>([]);
   const [mutedFx, setMutedFx] = useState(!settings.sound_fx_enabled);
@@ -196,7 +199,10 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
         if (!eng.mutedFx) {
           soundFx.playSessionComplete(0.5);
         }
-        void speechManager.speak("训练完成，干得漂亮", speakOptions());
+        void speechManager.speak(
+          isEn ? "Session complete, great job" : "训练完成，干得漂亮",
+          speakOptions()
+        );
       }
 
       let focusOverride: number | undefined;
@@ -256,7 +262,7 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
 
       onFinish(payload);
     },
-    [feedbackMode, isMeasured, onFinish, plan, settings, speakOptions]
+      [feedbackMode, isEn, isMeasured, onFinish, plan, settings, speakOptions]
   );
 
   const togglePause = useCallback(() => {
@@ -427,7 +433,7 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
       engineRef.current.startedAtIso = new Date().toISOString();
       engineRef.current.phase = "playing";
       setPhase("playing");
-      void speechManager.speak("开始", speakOptions());
+      void speechManager.speak(isEn ? "Go" : "开始", speakOptions());
     };
 
     void runReady();
@@ -436,7 +442,7 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
       engineRef.current.unmounted = true;
       speechManager.stop();
     };
-  }, [speakOptions]);
+  }, [isEn, speakOptions]);
 
   // Main monotonic 60fps game loop
   useEffect(() => {
@@ -601,14 +607,14 @@ export const Scene1PlayView: React.FC<Scene1PlayViewProps> = ({
             soundFx.playResumeChime(0.5);
           }
           void nativeBridge.hapticSuccess();
-          void speechManager.speak("开始", speakOptions());
+          void speechManager.speak(isEn ? "Go" : "开始", speakOptions());
         }
       }
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isMeasured, plan, settings, speakOptions, finalizeSession]);
+  }, [isEn, isMeasured, plan, settings, speakOptions, finalizeSession]);
 
   const remainingSec = Math.max(0, plan.duration_sec - activeElapsedMs / 1000);
   const overallProgressPct = Math.min(100, (activeElapsedMs / (plan.duration_sec * 1000)) * 100);

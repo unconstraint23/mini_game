@@ -128,9 +128,12 @@ export function getScene4AdaptiveParams(level: number) {
 export function evaluateSessionLevelChange(
   sceneId: SceneId,
   currentLevel: number,
-  session: TrainingSession
+  session: TrainingSession,
+  isPro = false,
+  locale: "zh" | "en" = "zh"
 ): AdaptiveAdjustmentResult {
   const prevLevel = clampLevel(currentLevel);
+  const maxAllowed = isPro ? 10 : 5;
   if (!session.completed) {
     return {
       sceneId,
@@ -154,14 +157,30 @@ export function evaluateSessionLevelChange(
   const shouldDemote =
     accRaw !== null ? accRaw < 68 : session.focus_score < 58;
 
-  if (shouldPromote && prevLevel < 10) {
+  if (shouldPromote && prevLevel >= maxAllowed && !isPro) {
+    return {
+      sceneId,
+      prevLevel,
+      nextLevel: prevLevel,
+      delta: 0,
+      message:
+        locale === "en"
+          ? "Reached Free cap Lv.5 — Unlock Pro for Lv.6~10 Master Tiers"
+          : "已达免费版上限 Lv.5 · 解锁 Pro 可冲击 Lv.6~10 巅峰阶",
+    };
+  }
+
+  if (shouldPromote && prevLevel < maxAllowed) {
     const nextLevel = prevLevel + 1;
     return {
       sceneId,
       prevLevel,
       nextLevel,
       delta: 1,
-      message: `表现出色！该场景自适应难度已晋升至 Lv.${nextLevel}`,
+      message:
+        locale === "en"
+          ? `Great focus! Adaptive tier promoted to Lv.${nextLevel}`
+          : `表现出色！该场景自适应难度已晋升至 Lv.${nextLevel}`,
     };
   }
 
@@ -172,7 +191,10 @@ export function evaluateSessionLevelChange(
       prevLevel,
       nextLevel,
       delta: -1,
-      message: `已平滑回调至 Lv.${nextLevel}，保持最佳心流节奏`,
+      message:
+        locale === "en"
+          ? `Adjusted to Lv.${nextLevel} to keep optimal flow`
+          : `已平滑回调至 Lv.${nextLevel}，保持最佳心流节奏`,
     };
   }
 
